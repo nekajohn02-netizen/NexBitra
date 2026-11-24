@@ -20,11 +20,16 @@ dependencies = [
  "nexalloc",
  "nexfs",
  "nexlang",
+ "nexnet",
  "nexpkg",
 ]
 
 [[package]]
 name = "nexlang"
+version = "0.1.0"
+
+[[package]]
+name = "nexnet"
 version = "0.1.0"
 
 [[package]]

@@ -44,6 +44,7 @@ const SYS_SLEEP: i64 = 4;
 const SYS_SHA256: i64 = 5;
 const SYS_RANDOM: i64 = 6;
 const SYS_SRC_LEN: i64 = 7;
+const SYS_HTTP_GET: i64 = 8;
 const EACCES: i64 = -13;
 
 fn syscall(nr: i64, a: u64, b: u64, c: u64) -> i64 {
@@ -89,6 +90,7 @@ impl Host for UHost {
             "ticks" | "uptime_ms" | "sleep" => "time",
             "sha256" => "crypto",
             "random" => "random",
+            "http_get" => "net",
             _ => return None,
         };
         let r = match (name, args) {
@@ -107,6 +109,18 @@ impl Host for UHost {
                         hex.push(H[(b & 15) as usize] as char);
                     }
                     return Some(Ok(Value::Str(hex)));
+                }
+                r
+            }
+            ("http_get", [Value::Str(url)]) => {
+                let mut buf: Vec<u8> = vec![0; 65536];
+                let r = syscall(SYS_HTTP_GET, url.as_ptr() as u64, url.len() as u64, buf.as_mut_ptr() as u64);
+                if r >= 0 {
+                    buf.truncate(r as usize);
+                    return Some(Ok(Value::Str(String::from_utf8_lossy(&buf).into_owned())));
+                }
+                if r != EACCES {
+                    return Some(Err(String::from("http_get failed (network error)")));
                 }
                 r
             }

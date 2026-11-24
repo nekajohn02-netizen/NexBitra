@@ -1,6 +1,6 @@
-//! 8259 PIC remap + 8254 PIT at 100 Hz.
+//! 8259 PIC remap + 8254 PIT at 1000 Hz.
 use crate::arch::outb;
-pub const HZ: u64 = 100;
+pub const HZ: u64 = 1000;
 
 pub fn init() {
     outb(0x20, 0x11);

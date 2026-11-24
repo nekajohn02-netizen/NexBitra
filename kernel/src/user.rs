@@ -194,6 +194,23 @@ extern "C" fn syscall_dispatch(r: &mut Regs) {
                 (x % a) as i64
             }
         }
+        8 => {
+            // http_get(url_ptr, url_len, out_ptr) with out_cap in rcx-less ABI: out buffer is 64 KiB at `c`
+            if !has_cap("net") {
+                EACCES
+            } else if !user_range(a, b) || b > 2048 || !user_range(c, 65536) {
+                EFAULT
+            } else {
+                let url = unsafe { core::slice::from_raw_parts(a as *const u8, b as usize) };
+                match core::str::from_utf8(url).ok().map(|u| crate::net::http_get(u, 65536 - 4)) {
+                    Some(Ok((_, body))) => {
+                        unsafe { core::ptr::copy_nonoverlapping(body.as_ptr(), c as *mut u8, body.len()) };
+                        body.len() as i64
+                    }
+                    _ => -5, // EIO
+                }
+            }
+        }
         _ => ENOSYS,
     };
     r.rax = ret as u64;

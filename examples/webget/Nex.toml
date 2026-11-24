@@ -1,0 +1,6 @@
+name = "webget"
+version = "0.1.0"
+author = "NexBitra"
+description = "Downloads a page; needs the net capability"
+entry = "main.nx"
+capabilities = ["console", "net"]

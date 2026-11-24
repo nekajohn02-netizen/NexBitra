@@ -32,6 +32,10 @@ name = "nexlang"
 version = "0.1.0"
 
 [[package]]
+name = "nexnet"
+version = "0.1.0"
+
+[[package]]
 name = "nexpkg"
 version = "0.1.0"
 

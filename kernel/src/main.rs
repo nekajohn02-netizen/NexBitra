@@ -19,9 +19,12 @@ mod sched;
 mod sync;
 mod user;
 mod virtio_blk;
+mod virtio_net;
 mod vmm;
 mod heap;
+mod httpd;
 mod keyboard;
+mod net;
 mod serial;
 mod shell;
 mod vga;
@@ -40,6 +43,7 @@ pub extern "C" fn kernel_main(multiboot_info: u64) -> ! {
     sched::init();
     fs::init();
     arch::sti(); // timer + preemptive scheduling start here
+    net::init();
     shell::run()
 }
 

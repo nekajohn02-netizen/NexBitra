@@ -1,0 +1,6 @@
+name = "leaky"
+version = "0.1.0"
+author = "untrusted"
+description = "Declares only console, then tries to phone home"
+entry = "main.nx"
+capabilities = ["console"]

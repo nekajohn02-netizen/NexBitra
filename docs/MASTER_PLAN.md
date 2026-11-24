@@ -17,7 +17,7 @@
 | وكلاء AI خطرون على الجهاز | الوكيل يعمل داخل sandbox بـ capability tokens مؤقتة وسجل تدقيق |
 | تضخم النظام وبطؤه | نواة صغيرة، بدون خدمات خلفية افتراضية، إقلاع < 1 ثانية |
 
-## 1. ما هو منجز الآن (v0.3) — مُختبر فعلياً في QEMU
+## 1. ما هو منجز الآن (v0.5) — مُختبر فعلياً في QEMU
 - **Boot بـ Assembly**: Multiboot → 32-bit → paging (4GiB) → long mode → Rust (`kernel/src/boot.rs`).
 - **النواة (Rust `no_std`)**:
   - GDT + TSS (مع IST مخصص لـ double-fault)، IDT، معالجات استثناءات (#DE #BP #UD #DF #GP #PF) بتقارير مقروءة.
@@ -29,13 +29,16 @@
   - مفسّر Nex نفسه (`user/nexrt`) يعمل في ring 3 ويتكلم مع النواة فقط عبر **syscalls (`int 0x80`)** تتحقق النواة من صلاحياتها (capabilities).
   - **اختبار هجمات** (`usertest`): كتابة/قراءة ذاكرة النواة، `cli`، `hlt`، قسمة على صفر، تعليمة غير مشروعة — كلها تُقتل بالـ fault المناسب والنواة تكمل، **وبدون تسريب أي frame**.
   - `kill` على عملية ring 3 تُرجع ذاكرتها بالكامل (مُتحقق منه: 16 MiB ذهبت وعادت).
+- **تخزين دائم — NexFS** (v0.4): copy-on-write، جدول inodes **مُنسوخ مرتين بأرقام أجيال + SHA-256** (يُصلح نفسه عند الإقلاع)، SHA-256 لكل ملف يُتحقق منه عند كل قراءة، بدون bitmap (المساحة الحرة تُشتق من الـ extents فلا تتعارض أبداً). اختبار يقطع الكهرباء بعد **كل** كتابة ممكنة أثناء overwrite/create/delete والنتيجة دائماً حالة قديمة كاملة أو جديدة كاملة. درايفر virtio-blk، وأداة `nexfs` على الجهاز المضيف. الحزم تُحمَّل من القرص وتُرفض إن تلفت.
+- **الشبكة** (v0.5): crate `nexnet` من الصفر: Ethernet/ARP/IPv4/ICMP/UDP/**DHCP/DNS**/**TCP** (handshake، إعادة إرسال بـ backoff، FIN/RST، listen/accept). مُختبر على الجهاز بـ stack-ين وخسارة حزم عشوائية 25% (وجد الاختبار bug حقيقي وأُصلح). درايفر virtio-net. **مُختبر على الإنترنت الفعلي**: DHCP، DNS لـ example.com، تحميل HTTP 300KB وحفظه على NexFS، **وخادم HTTP داخل النظام** (`httpd`) يخدم ملفات القرص (26 طلب منها 20 متوازية).
+- **صلاحية `net`**: برنامج Nex لا يستطيع `http_get` إلا إن أعلن `net` في الـ manifest (اختبار: `leaky` رُفض ولم يصل شيء للخادم).
 - **لغة Nex**: lexer/parser/interpreter (no_std)، immutable افتراضياً، checked arithmetic، فحص حدود، fuel + recursion limits، أخطاء بموقع. مكتبة قياسية (sort, split, join, slice, range, upper/lower/trim, ord/chr, ...) وواجهة `Host::ext_call` لدوال النظام.
 - **نموذج الصلاحيات (Capabilities) يعمل فعلاً**: الدوال الحساسة (`sleep/ticks` ← `time`، `sha256` ← `crypto`، `random`) ترفضها النواة لأي حزمة لم تُعلن عنها في manifest (انظر `pkg run sneaky`).
 - **صيغة `.nex`**: header + أقسام + manifest + SHA-256 (متجهات NIST) + parser دفاعي؛ النواة ترفض أي حزمة معدّلة.
 - **موجه الأوامر `nsh`**: `help sysinfo mem uptime lspci ps spawn kill sleep nex repl run pkg ls cat write rm int3 crash reboot poweroff`.
 - **أدوات مضيفة**: `nexc` (run/check/REPL)، `nexpkg` (pack/inspect/verify/run). `scripts/qtest.sh` لاختبار النواة آلياً عبر serial.
 
-**حدود صادقة لـ v0.3:** عملية واحدة لا تتشارك ذاكرة مع غيرها لكن لا يوجد IPC بعد، الصفحات RWX (W^X لاحقاً)، 8 MiB ثابتة لكل عملية، مفسّر وليس compiler، single-core، لا شبكة/قرص/GPU/UI رسومي، لا توقيع رقمي (hash فقط)، لا نموذج AI بعد.
+**حدود صادقة لـ v0.5:** لا TLS بعد (HTTP فقط)، TCP بدون SACK/congestion control متقدم ولا window-scaling، httpd يخدم اتصالاً واحداً في كل مرة، NexFS بدون مجلدات حقيقية (أسماء بـ `/`) وحد 124 ملفاً، الشبكة polling (بدون مقاطعات)، عملية واحدة لا تتشارك ذاكرة مع غيرها لكن لا يوجد IPC بعد، الصفحات RWX (W^X لاحقاً)، 8 MiB ثابتة لكل عملية، مفسّر وليس compiler، single-core، لا شبكة/قرص/GPU/UI رسومي، لا توقيع رقمي (hash فقط)، لا نموذج AI بعد.
 **المتبقي من M1:** W^X/NX، ELF loader عام، IPC بالـ capabilities، APIC/SMP، `syscall/sysret` السريع.
 
 ## 2. المعمارية
@@ -142,8 +145,9 @@ CI: build + unit + QEMU boot tests آلية (مثل اختبار serial الحا
 - أكبر المخاطر: دعم العتاد (الحل: virtio أولاً + هدف عتاد محدد)، تبنّي المطورين (الحل: ممتاز في الـ DX + أدوات AI)، التشفير (الحل: primitives مُراجعة فقط).
 
 ## 14. الخطوة التالية المقترحة
-1. **virtio-blk + NexFS** (تخزين دائم، checksums، snapshots) — يفتح الباب لحفظ الحزم والملفات.
-2. **virtio-net + TCP/IP stack** بـ Rust، ثم NexTLS.
-3. **IPC بالـ capabilities** + خدمات user-space (fs/net كعمليات منفصلة = microkernel فعلي).
-4. **Nex compiler** (bytecode VM ثم native) بدل المفسّر.
-5. Framebuffer + compositor (Aurora) ثم أول تطبيقات رسومية.
+1. **NexTLS** (X25519 + ChaCha20-Poly1305 من مكتبات مُراجَعة، بروتوكول بإصدار واحد) ثم HTTPS.
+2. **Nex compiler**: bytecode VM ثم native؛ structs/enums/match/traits؛ نظام effects/capabilities في الأنواع.
+3. **IPC بالـ capabilities** + نقل fs/net إلى خدمات user-space (microkernel فعلي).
+4. **Framebuffer + compositor (Aurora)** ثم Terminal رسومي وأول تطبيقات (محرر نصوص → NexPaint).
+5. **AI runtime**: تحميل نموذج GGUF صغير مُكمّم وتشغيله على CPU داخل عملية معزولة، ثم NexMind.
+6. NexFS v2: مجلدات، snapshots (time-travel)، تشفير.

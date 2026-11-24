@@ -1,0 +1,8 @@
+[package]
+name = "nexnet"
+description = "NexBitra network stack: Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

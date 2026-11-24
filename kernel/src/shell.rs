@@ -1,6 +1,6 @@
 //! The NexBitra command shell (`nsh`).
 use crate::console::{self, Color};
-use crate::{arch, fs, heap, keyboard, pci, pmm, print, println, sched, user};
+use crate::{arch, fs, heap, httpd, keyboard, net, pci, pmm, print, println, sched, user};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -54,6 +54,7 @@ impl Host for ShellHost {
             "ticks" | "uptime_ms" | "sleep" => "time",
             "sha256" => "crypto",
             "random" => "random",
+            "http_get" => "net",
             _ => return None,
         };
         if !self.allowed(need) {
@@ -75,6 +76,10 @@ impl Host for ShellHost {
                 x ^= x << 17;
                 Ok(Value::Int((x % (*n as u64)) as i64))
             }
+            ("http_get", [Value::Str(url)]) => match net::http_get(url, 64 * 1024) {
+                Ok((_, body)) => Ok(Value::Str(String::from_utf8_lossy(&body).into_owned())),
+                Err(e) => Err(e),
+            },
             _ => Err(format!("wrong arguments to `{}`", name)),
         })
     }
@@ -92,7 +97,7 @@ fn banner() {
     println!(r" | |\  |  __/>  <| |_) | | |_| | | (_| |");
     println!(r" |_| \_|\___/_/\_\____/|_|\__|_|  \__,_|");
     console::set_color(Color::Default);
-    println!(" NexBitra OS v0.4  -  Rust + Assembly  -  Nex language runtime");
+    println!(" NexBitra OS v0.5  -  Rust + Assembly  -  Nex language runtime");
     println!(" Type `help` for commands.\n");
 }
 
@@ -309,7 +314,7 @@ impl Shell {
                 }
             }
             "run" => match self.load(rest) {
-                Some(src) => run_sandboxed(rest, &String::from_utf8_lossy(&src), ["console", "time", "crypto", "random"].map(String::from).to_vec()),
+                Some(src) => run_sandboxed(rest, &String::from_utf8_lossy(&src), ["console", "time", "crypto", "random", "net"].map(String::from).to_vec()),
                 None => warn("usage: run <file.nx>   (see `ls`)"),
             },
             "repl" => self.repl(),
@@ -331,11 +336,76 @@ impl Shell {
                     if let Err(e) = nexlang::check(code) {
                         return show_error(code, &e);
                     }
-                    let caps = ["console", "time", "crypto", "random"].map(String::from).to_vec();
+                    let caps = ["console", "time", "crypto", "random", "net"].map(String::from).to_vec();
                     let id = user::spawn_nex(name, code.to_string(), caps);
                     println!("spawned task {} ({})", id, name);
                 }
                 _ => warn("usage: spawn <name> <nex code>   e.g. spawn ticker for i in 0..5 { println(i); sleep(500); }"),
+            },
+            "ifconfig" | "net" => net::describe(),
+            "resolve" => match net::resolve(rest) {
+                Ok(ip) => println!("{} has address {}", rest, ip),
+                Err(e) => warn(&e),
+            },
+            "ping" => {
+                let mut it = rest.split_whitespace();
+                let host = it.next().unwrap_or("");
+                let count: u16 = it.next().and_then(|c| c.parse().ok()).unwrap_or(4).min(50);
+                match net::resolve(host) {
+                    Err(e) => warn(&e),
+                    Ok(ip) => {
+                        let (mut ok, mut total) = (0u16, 0u64);
+                        for seq in 1..=count {
+                            match net::ping(ip, seq) {
+                                Some(ms) => {
+                                    ok += 1;
+                                    total += ms;
+                                    println!("reply from {}: seq={} time={} ms", ip, seq, ms);
+                                }
+                                None => println!("request timed out: seq={}", seq),
+                            }
+                            sched::sleep_ms(300);
+                        }
+                        println!("{} sent, {} received, avg {} ms", count, ok, if ok > 0 { total / ok as u64 } else { 0 });
+                    }
+                }
+            }
+            "fetch" => {
+                let mut it = rest.split_whitespace();
+                match (it.next(), it.next()) {
+                    (Some(url), save) => match net::http_get(url, 4 << 20) {
+                        Ok((status, body)) => {
+                            println!("{}  ({} bytes)", status, body.len());
+                            match save {
+                                Some(name) if fs::mounted() => match fs::with(|f| f.write(name, &body, now())) {
+                                    Some(Ok(())) => println!("saved to {}", name),
+                                    Some(Err(e)) => show_fs_err(e),
+                                    None => {}
+                                },
+                                _ => {
+                                    let shown = &body[..body.len().min(2000)];
+                                    println!("{}", String::from_utf8_lossy(shown));
+                                    if body.len() > shown.len() {
+                                        println!("... ({} more bytes; `fetch <url> <name>` saves to disk)", body.len() - shown.len());
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => warn(&e),
+                    },
+                    _ => warn("usage: fetch http://host[:port]/path [save-as-name]"),
+                }
+            }
+            "httpd" => match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+                ["stop"] => println!("{}", if httpd::stop() { "httpd stopped" } else { "httpd is not running" }),
+                ["status"] => println!("httpd: {}, {} request(s) served", if httpd::running() { "running" } else { "stopped" }, httpd::served()),
+                args => {
+                    let port = args.first().and_then(|p| p.parse().ok()).unwrap_or(80);
+                    match httpd::start(port) {
+                        Ok(id) => println!("httpd started as task {} on port {}", id, port),
+                        Err(e) => warn(e),
+                    }
+                }
             },
             "usertest" => usertest(),
             "kill" => match rest.parse::<u32>() {
@@ -480,6 +550,9 @@ fn help() {
         ("ps, spawn, kill, sleep", "sandboxed background tasks: spawn <name> <nex code>"),
         ("usertest", "run hostile ring-3 programs; the kernel must survive them"),
         ("uptime, lspci", "timer uptime / PCI devices"),
+        ("ifconfig, ping, resolve", "network info, ICMP echo, DNS lookup"),
+        ("fetch <url> [name]", "HTTP GET (print, or save to disk)"),
+        ("httpd [port]|stop|status", "web server for the files on the disk"),
         ("int3, crash", "test CPU exception handlers (crash halts)"),
         ("reboot, poweroff", "restart / shut down"),
     ] {
@@ -491,13 +564,14 @@ fn help() {
 fn sysinfo() {
     let (u, t) = heap::stats();
     let rows: Vec<(&str, String)> = alloc::vec![
-        ("OS", "NexBitra 0.4 (x86_64)".to_string()),
+        ("OS", "NexBitra 0.5 (x86_64)".to_string()),
         ("Kernel", "Rust no_std + Assembly boot stage".to_string()),
         ("CPU", arch::cpu_brand()),
         ("Heap", format!("{} / {} MiB", u >> 20, t >> 20)),
         ("Language", format!("Nex {}", env!("CARGO_PKG_VERSION"))),
         ("Packages", ".nex v1 (SHA-256 integrity)".to_string()),
         ("Storage", fs::describe()),
+        ("Network", if net::present() { net::with(|st, _, _| if st.configured { format!("{} (virtio-net)", st.cfg.ip) } else { "not configured".to_string() }).unwrap_or_default() } else { "no device".to_string() }),
         ("Memory", format!("{} MiB usable physical", pmm::stats().0 * 4 / 1024)),
         ("Uptime", format!("{} s", sched::uptime_ms() / 1000)),
         ("Tasks", format!("{} (preemptive, {} Hz), {} user process(es)", sched::list().len(), crate::pic::HZ, user::count())),
