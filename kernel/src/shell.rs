@@ -1,6 +1,6 @@
 //! The NexBitra command shell (`nsh`).
 use crate::console::{self, Color};
-use crate::{arch, heap, keyboard, pci, pmm, print, println, sched};
+use crate::{arch, heap, keyboard, pci, pmm, print, println, sched, user};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -92,7 +92,7 @@ fn banner() {
     println!(r" | |\  |  __/>  <| |_) | | |_| | | (_| |");
     println!(r" |_| \_|\___/_/\_\____/|_|\__|_|  \__,_|");
     console::set_color(Color::Default);
-    println!(" NexBitra OS v0.2  -  Rust + Assembly  -  Nex language runtime");
+    println!(" NexBitra OS v0.3  -  Rust + Assembly  -  Nex language runtime");
     println!(" Type `help` for commands.\n");
 }
 
@@ -134,6 +134,45 @@ fn run_nex(src: &str, mut host: ShellHost) {
         Ok(v) => println!("{}", v),
         Err(e) => show_error(src, &e),
     }
+}
+
+/// Run a Nex program in its own ring-3 process and wait for it (Ctrl+C kills it).
+fn run_sandboxed(name: &str, src: &str, caps: Vec<String>) {
+    if let Err(e) = nexlang::check(src) {
+        return show_error(src, &e);
+    }
+    let id = user::spawn_nex(name, src.to_string(), caps);
+    while sched::alive(id) {
+        if keyboard::interrupted() {
+            user::kill(id);
+            println!("^C  (process {} killed)", id);
+            return;
+        }
+        arch::wait_irq();
+    }
+}
+
+/// Hostile "programs" in raw machine code: each must be contained by the kernel.
+static ATTACKS: &[(&str, &[u8])] = &[
+    ("write kernel memory  (mov byte [0x100000], 1)", &[0xC6, 0x04, 0x25, 0x00, 0x00, 0x10, 0x00, 0x01]),
+    ("read kernel memory   (mov al, [0x100000])", &[0x8A, 0x04, 0x25, 0x00, 0x00, 0x10, 0x00]),
+    ("disable interrupts   (cli)", &[0xFA]),
+    ("halt the CPU         (hlt)", &[0xF4]),
+    ("divide by zero       (xor ecx,ecx; div ecx)", &[0x31, 0xC9, 0xF7, 0xF1]),
+    ("illegal instruction  (ud2)", &[0x0F, 0x0B]),
+];
+
+fn usertest() {
+    let (_, free_before) = pmm::stats();
+    for (what, code) in ATTACKS {
+        println!("attack: {}", what);
+        let id = user::spawn_image("attack", code, String::new(), Vec::new());
+        while sched::alive(id) {
+            arch::wait_irq();
+        }
+    }
+    let (_, free_after) = pmm::stats();
+    println!("kernel survived all attacks. physical frames before/after: {}/{} (leak: {})", free_before, free_after, free_before as i64 - free_after as i64);
 }
 
 fn warn(msg: &str) {
@@ -205,7 +244,7 @@ impl Shell {
                 }
             }
             "run" => match self.files.get(rest) {
-                Some(src) => run_nex(&src.clone(), ShellHost::user()),
+                Some(src) => run_sandboxed(rest, &src.clone(), ["console", "time", "crypto", "random"].map(String::from).to_vec()),
                 None => warn("usage: run <file.nx>   (see `ls`)"),
             },
             "repl" => self.repl(),
@@ -227,21 +266,15 @@ impl Shell {
                     if let Err(e) = nexlang::check(code) {
                         return show_error(code, &e);
                     }
-                    let code = code.to_string();
-                    let id = sched::spawn(
-                        name,
-                        Box::new(move || {
-                            let id = sched::list().iter().find(|t| t.2 == sched::State::Running).map(|t| t.0);
-                            let host = ShellHost { console: true, caps: None, interactive: false, tag: id };
-                            run_nex(&code, host);
-                        }),
-                    );
+                    let caps = ["console", "time", "crypto", "random"].map(String::from).to_vec();
+                    let id = user::spawn_nex(name, code.to_string(), caps);
                     println!("spawned task {} ({})", id, name);
                 }
                 _ => warn("usage: spawn <name> <nex code>   e.g. spawn ticker for i in 0..5 { println(i); sleep(500); }"),
             },
+            "usertest" => usertest(),
             "kill" => match rest.parse::<u32>() {
-                Ok(id) if sched::kill(id) => println!("killed {}", id),
+                Ok(id) if user::kill(id) => println!("killed {}", id),
                 _ => warn("kill: no such killable task (see `ps`)"),
             },
             "sleep" => match rest.parse::<u64>() {
@@ -321,11 +354,8 @@ impl Shell {
                     (Ok(m), Ok(c)) => (m, c),
                     (Err(e), _) | (_, Err(e)) => return warn(&format!("pkg: {}", e)),
                 };
-                println!("[pkg] SHA-256 verified. Running {} {} with capabilities [{}]", m.name, m.version, m.capabilities.join(", "));
-                run_nex(
-                    code,
-                    ShellHost { console: m.has_capability("console"), caps: Some(m.capabilities.clone()), interactive: true, tag: None },
-                );
+                println!("[pkg] SHA-256 verified. Running {} {} in an isolated ring-3 process, capabilities [{}]", m.name, m.version, m.capabilities.join(", "));
+                run_sandboxed(&m.name, code, m.capabilities.clone());
             }
             _ => warn("usage: pkg [list] | pkg run <name>"),
         }
@@ -339,11 +369,12 @@ fn help() {
         ("about / sysinfo", "banner / system information"),
         ("clear, echo, time, mem", "basic utilities"),
         ("ls, cat, write, rm", "RAM filesystem (write <name> <text>)"),
-        ("nex <code>", "run Nex code, e.g.  nex 6 * 7"),
+        ("nex <code>", "run Nex code in the shell itself (trusted, fast)"),
         ("repl", "interactive Nex REPL"),
-        ("run <file.nx>", "run a Nex script from the RAM filesystem"),
+        ("run <file.nx>", "run a script in an isolated ring-3 process"),
         ("pkg [list|run <n>]", "list/run signed-by-hash .nex packages (capability checked)"),
-        ("ps, spawn, kill, sleep", "preemptive tasks: spawn <name> <nex code>"),
+        ("ps, spawn, kill, sleep", "sandboxed background tasks: spawn <name> <nex code>"),
+        ("usertest", "run hostile ring-3 programs; the kernel must survive them"),
         ("uptime, lspci", "timer uptime / PCI devices"),
         ("int3, crash", "test CPU exception handlers (crash halts)"),
         ("reboot, poweroff", "restart / shut down"),
@@ -356,7 +387,7 @@ fn help() {
 fn sysinfo() {
     let (u, t) = heap::stats();
     let rows: Vec<(&str, String)> = alloc::vec![
-        ("OS", "NexBitra 0.2 (x86_64)".to_string()),
+        ("OS", "NexBitra 0.3 (x86_64)".to_string()),
         ("Kernel", "Rust no_std + Assembly boot stage".to_string()),
         ("CPU", arch::cpu_brand()),
         ("Heap", format!("{} / {} MiB", u >> 20, t >> 20)),
@@ -364,7 +395,8 @@ fn sysinfo() {
         ("Packages", ".nex v1 (SHA-256 integrity)".to_string()),
         ("Memory", format!("{} MiB usable physical", pmm::stats().0 * 4 / 1024)),
         ("Uptime", format!("{} s", sched::uptime_ms() / 1000)),
-        ("Tasks", format!("{} (preemptive, {} Hz)", sched::list().len(), crate::pic::HZ)),
+        ("Tasks", format!("{} (preemptive, {} Hz), {} user process(es)", sched::list().len(), crate::pic::HZ, user::count())),
+        ("Isolation", "ring-3 processes, per-process page tables, int 0x80 syscalls".to_string()),
     ];
     for (k, v) in rows {
         console::set_color(Color::Cyan);

@@ -17,21 +17,26 @@
 | وكلاء AI خطرون على الجهاز | الوكيل يعمل داخل sandbox بـ capability tokens مؤقتة وسجل تدقيق |
 | تضخم النظام وبطؤه | نواة صغيرة، بدون خدمات خلفية افتراضية، إقلاع < 1 ثانية |
 
-## 1. ما هو منجز الآن (v0.2) — مُختبر فعلياً في QEMU
+## 1. ما هو منجز الآن (v0.3) — مُختبر فعلياً في QEMU
 - **Boot بـ Assembly**: Multiboot → 32-bit → paging (4GiB) → long mode → Rust (`kernel/src/boot.rs`).
 - **النواة (Rust `no_std`)**:
   - GDT + TSS (مع IST مخصص لـ double-fault)، IDT، معالجات استثناءات (#DE #BP #UD #DF #GP #PF) بتقارير مقروءة.
   - PIC + PIT بتردد 100Hz، **Scheduler استباقي** (round-robin، 10ms) مع تبديل سياق مكتوب بالـ Assembly (`isr.rs`)، مهام kernel threads بـ stacks خاصة، sleep/kill/ps.
   - **مدير الذاكرة الفيزيائية** (bitmap) يقرأ خريطة Multiboot، heap allocator، أقسام حرجة بتعطيل المقاطعات.
   - **PCI enumeration**، RTC، CPUID، VGA + Serial + PS/2.
+- **عزل حقيقي (ring 3)** — جديد في v0.3:
+  - كل برنامج Nex (`run` / `pkg run` / `spawn`) يعمل في **عملية مستقلة بجداول صفحات خاصة** (`vmm.rs`)، وذاكرة النواة محمية (supervisor-only).
+  - مفسّر Nex نفسه (`user/nexrt`) يعمل في ring 3 ويتكلم مع النواة فقط عبر **syscalls (`int 0x80`)** تتحقق النواة من صلاحياتها (capabilities).
+  - **اختبار هجمات** (`usertest`): كتابة/قراءة ذاكرة النواة، `cli`، `hlt`، قسمة على صفر، تعليمة غير مشروعة — كلها تُقتل بالـ fault المناسب والنواة تكمل، **وبدون تسريب أي frame**.
+  - `kill` على عملية ring 3 تُرجع ذاكرتها بالكامل (مُتحقق منه: 16 MiB ذهبت وعادت).
 - **لغة Nex**: lexer/parser/interpreter (no_std)، immutable افتراضياً، checked arithmetic، فحص حدود، fuel + recursion limits، أخطاء بموقع. مكتبة قياسية (sort, split, join, slice, range, upper/lower/trim, ord/chr, ...) وواجهة `Host::ext_call` لدوال النظام.
 - **نموذج الصلاحيات (Capabilities) يعمل فعلاً**: الدوال الحساسة (`sleep/ticks` ← `time`، `sha256` ← `crypto`، `random`) ترفضها النواة لأي حزمة لم تُعلن عنها في manifest (انظر `pkg run sneaky`).
 - **صيغة `.nex`**: header + أقسام + manifest + SHA-256 (متجهات NIST) + parser دفاعي؛ النواة ترفض أي حزمة معدّلة.
 - **موجه الأوامر `nsh`**: `help sysinfo mem uptime lspci ps spawn kill sleep nex repl run pkg ls cat write rm int3 crash reboot poweroff`.
 - **أدوات مضيفة**: `nexc` (run/check/REPL)، `nexpkg` (pack/inspect/verify/run). `scripts/qtest.sh` لاختبار النواة آلياً عبر serial.
 
-**حدود صادقة لـ v0.2:** كل شيء في ring0 (لا عزل user-space بعد)، مفسّر وليس compiler، لا شبكة/قرص/GPU/UI رسومي، لا توقيع رقمي (hash فقط)، لا نموذج AI بعد.
-**المتبقي من M1:** ring3 + syscalls + ذاكرة افتراضية لكل عملية (page tables)، APIC/SMP، IPC.
+**حدود صادقة لـ v0.3:** عملية واحدة لا تتشارك ذاكرة مع غيرها لكن لا يوجد IPC بعد، الصفحات RWX (W^X لاحقاً)، 8 MiB ثابتة لكل عملية، مفسّر وليس compiler، single-core، لا شبكة/قرص/GPU/UI رسومي، لا توقيع رقمي (hash فقط)، لا نموذج AI بعد.
+**المتبقي من M1:** W^X/NX، ELF loader عام، IPC بالـ capabilities، APIC/SMP، `syscall/sysret` السريع.
 
 ## 2. المعمارية
 ```
@@ -137,7 +142,8 @@ CI: build + unit + QEMU boot tests آلية (مثل اختبار serial الحا
 - أكبر المخاطر: دعم العتاد (الحل: virtio أولاً + هدف عتاد محدد)، تبنّي المطورين (الحل: ممتاز في الـ DX + أدوات AI)، التشفير (الحل: primitives مُراجعة فقط).
 
 ## 14. الخطوة التالية المقترحة
-1. Virtual memory manager (page tables لكل عملية، W^X، guard pages).
-2. ring3 + syscall/sysret + أول عملية user معزولة، ونقل مفسّر Nex إليها.
-3. IPC بالـ capabilities + virtio-blk + NexFS الأولي.
-4. virtio-net + TCP/IP.
+1. **virtio-blk + NexFS** (تخزين دائم، checksums، snapshots) — يفتح الباب لحفظ الحزم والملفات.
+2. **virtio-net + TCP/IP stack** بـ Rust، ثم NexTLS.
+3. **IPC بالـ capabilities** + خدمات user-space (fs/net كعمليات منفصلة = microkernel فعلي).
+4. **Nex compiler** (bytecode VM ثم native) بدل المفسّر.
+5. Framebuffer + compositor (Aurora) ثم أول تطبيقات رسومية.

@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "nexalloc"
+version = "0.1.0"
+
+[[package]]
 name = "nexc"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,5 @@
+[build]
+target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
+rustflags = ["-Clink-arg=-Tlinker.ld", "-Clink-arg=-zmax-page-size=4096", "-Crelocation-model=static"]

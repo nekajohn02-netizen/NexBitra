@@ -4,7 +4,9 @@
 الخطة الكاملة: [`docs/MASTER_PLAN.md`](docs/MASTER_PLAN.md)
 
 ```
-kernel/            النواة (Assembly boot + Rust no_std) + shell
+kernel/            النواة (Assembly boot + Rust no_std): interrupts, scheduler, PMM/VMM, syscalls, shell
+user/nexrt/        مفسّر Nex يعمل في ring 3 (عملية معزولة)
+crates/nexalloc/   allocator مشترك بين النواة وفضاء المستخدم
 crates/nexlang/    لغة Nex (lexer, parser, interpreter) — no_std
 crates/nexpkg/     صيغة .nex + SHA-256 — no_std
 tools/nexc/        run / check / REPL على الجهاز المضيف
@@ -21,4 +23,5 @@ scripts/           build.sh, run.sh
 ./scripts/run.sh --nox    # في الـ terminal فقط
 cargo test                # اختبارات اللغة والحزم
 ```
-داخل `nsh`: `help`, `sysinfo`, `nex 6*7`, `repl`, `pkg run hello`.
+داخل `nsh`: `help`, `sysinfo`, `nex 6*7`, `repl`, `pkg run hello`, `usertest` (هجمات على النواة)، `spawn`/`ps`/`kill`.
+اختبار آلي للنواة: `printf 'usertest\\npoweroff\\n' | scripts/qtest.sh`

@@ -10,6 +10,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 const STACK: usize = 256 * 1024;
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
+static BOOT_CR3: AtomicU64 = AtomicU64::new(0);
+static LOADED_CR3: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State {
@@ -27,6 +29,8 @@ pub struct Task {
     _stack: Option<Box<[u8]>>,
     entry: Option<Box<dyn FnOnce() + Send>>,
     pub cpu_ticks: u64,
+    cr3: u64,
+    kstack_top: u64,
 }
 
 struct Sched {
@@ -45,9 +49,13 @@ pub fn uptime_ms() -> u64 {
 }
 
 pub fn init() {
+    let cr3: u64;
+    unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3) };
+    BOOT_CR3.store(cr3, Ordering::Relaxed);
+    LOADED_CR3.store(cr3, Ordering::Relaxed);
     without_interrupts(|| {
         let s = S.get();
-        s.tasks.push(Task { id: 0, name: "nsh".to_string(), state: State::Running, rsp: 0, _stack: None, entry: None, cpu_ticks: 0 });
+        s.tasks.push(Task { id: 0, name: "nsh".to_string(), state: State::Running, rsp: 0, _stack: None, entry: None, cpu_ticks: 0, cr3: 0, kstack_top: crate::gdt::ring0_top() });
         s.on = true;
     });
 }
@@ -73,7 +81,7 @@ pub fn spawn(name: &str, f: Box<dyn FnOnce() + Send>) -> u32 {
         let s = S.get();
         let id = s.next_id;
         s.next_id += 1;
-        s.tasks.push(Task { id, name: name.to_string(), state: State::Ready, rsp: frame as u64, _stack: Some(stack), entry: Some(f), cpu_ticks: 0 });
+        s.tasks.push(Task { id, name: name.to_string(), state: State::Ready, rsp: frame as u64, _stack: Some(stack), entry: Some(f), cpu_ticks: 0, cr3: 0, kstack_top: top as u64 });
         id
     })
 }
@@ -88,6 +96,48 @@ extern "C" fn trampoline() -> ! {
         f();
     }
     exit()
+}
+
+/// Ring-3 -> ring-0 entries must land *below* the kernel context saved by
+/// `enter_user`, or they would overwrite it. Called just before entering user mode.
+pub fn set_kstack_top(top: u64) {
+    without_interrupts(|| {
+        let s = S.get();
+        let c = s.cur;
+        if let Some(t) = s.tasks.iter_mut().find(|t| t.id == c) {
+            t.kstack_top = top;
+        }
+        crate::gdt::set_rsp0(top);
+    })
+}
+
+pub fn boot_cr3() -> u64 {
+    BOOT_CR3.load(Ordering::Relaxed)
+}
+pub fn current_id() -> u32 {
+    without_interrupts(|| S.get().cur)
+}
+pub fn alive(id: u32) -> bool {
+    without_interrupts(|| S.get().tasks.iter().any(|t| t.id == id && t.state != State::Dead))
+}
+
+fn load_cr3(want: u64) {
+    if LOADED_CR3.load(Ordering::Relaxed) != want {
+        unsafe { core::arch::asm!("mov cr3, {}", in(reg) want) };
+        LOADED_CR3.store(want, Ordering::Relaxed);
+    }
+}
+
+/// Give the current task its own address space (0 = back to the kernel's).
+pub fn set_cr3(cr3: u64) {
+    without_interrupts(|| {
+        let s = S.get();
+        let c = s.cur;
+        if let Some(t) = s.tasks.iter_mut().find(|t| t.id == c) {
+            t.cr3 = cr3;
+        }
+        load_cr3(if cr3 == 0 { boot_cr3() } else { cr3 });
+    })
 }
 
 pub fn exit() -> ! {
@@ -172,5 +222,8 @@ pub fn schedule(rsp: u64) -> u64 {
         s.tasks[next].state = State::Running;
     }
     s.cur = s.tasks[next].id;
-    s.tasks[next].rsp
+    let t = &s.tasks[next];
+    crate::gdt::set_rsp0(t.kstack_top);
+    load_cr3(if t.cr3 == 0 { boot_cr3() } else { t.cr3 });
+    t.rsp
 }

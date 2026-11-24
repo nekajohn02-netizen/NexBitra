@@ -28,11 +28,15 @@ pub struct Frame {
 }
 
 fn set(vec: usize, handler: u64, ist: u8) {
+    set_attr(vec, handler, ist, 0x8E)
+}
+
+fn set_attr(vec: usize, handler: u64, ist: u8, attr: u8) {
     IDT.get()[vec] = Entry {
         lo: handler as u16,
         sel: 0x08,
         ist,
-        attr: 0x8E, // present, ring0, interrupt gate
+        attr, // 0x8E = present, ring0, interrupt gate; 0xEE = callable from ring 3
         mid: (handler >> 16) as u16,
         hi: (handler >> 32) as u32,
         zero: 0,
@@ -51,21 +55,33 @@ fn fault(name: &str, f: &Frame, err: Option<u64>) -> ! {
 }
 
 extern "x86-interrupt" fn divide(f: Frame) {
+    if f.cs & 3 == 3 {
+        crate::user::user_fault("divide error", f.rip, 0);
+    }
     fault("divide error (#DE)", &f, None)
 }
 extern "x86-interrupt" fn breakpoint(f: Frame) {
     println!("[breakpoint] at rip={:#x}", f.rip);
 }
 extern "x86-interrupt" fn invalid_opcode(f: Frame) {
+    if f.cs & 3 == 3 {
+        crate::user::user_fault("invalid opcode", f.rip, 0);
+    }
     fault("invalid opcode (#UD)", &f, None)
 }
 extern "x86-interrupt" fn double_fault(f: Frame, e: u64) -> ! {
     fault("DOUBLE FAULT (#DF)", &f, Some(e))
 }
 extern "x86-interrupt" fn gpf(f: Frame, e: u64) {
+    if f.cs & 3 == 3 {
+        crate::user::user_fault("general protection fault (privileged/illegal instruction)", f.rip, 0);
+    }
     fault("general protection fault (#GP)", &f, Some(e))
 }
 extern "x86-interrupt" fn page_fault(f: Frame, e: u64) {
+    if f.cs & 3 == 3 {
+        crate::user::user_fault("page fault (illegal memory access)", f.rip, arch::cr2());
+    }
     println!("    faulting address (cr2) = {:#x}", arch::cr2());
     fault("page fault (#PF)", &f, Some(e))
 }
@@ -75,6 +91,7 @@ extern "x86-interrupt" fn generic(f: Frame) {
 
 extern "C" {
     fn irq0_stub();
+    fn syscall_stub();
 }
 
 pub fn init() {
@@ -88,6 +105,7 @@ pub fn init() {
     set(13, gpf as usize as u64, 0);
     set(14, page_fault as usize as u64, 0);
     set(32, irq0_stub as usize as u64, 0);
+    set_attr(0x80, syscall_stub as usize as u64, 0, 0xEE);
 
     #[repr(C, packed)]
     struct Ptr {

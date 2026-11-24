@@ -16,6 +16,8 @@ mod pic;
 mod pmm;
 mod sched;
 mod sync;
+mod user;
+mod vmm;
 mod heap;
 mod keyboard;
 mod serial;

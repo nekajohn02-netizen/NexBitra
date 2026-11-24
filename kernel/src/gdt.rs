@@ -43,3 +43,11 @@ pub fn init() {
         asm!("mov ax, 0x28", "ltr ax", out("ax") _);
     }
 }
+
+/// Kernel stack used when an interrupt arrives from ring 3 (set per task by the scheduler).
+pub fn set_rsp0(top: u64) {
+    TSS.get()[4..12].copy_from_slice(&top.to_le_bytes());
+}
+pub fn ring0_top() -> u64 {
+    RING0_STACK.get().0.as_ptr() as u64 + 16384
+}

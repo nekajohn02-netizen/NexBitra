@@ -3,7 +3,9 @@ use crate::arch::Global;
 use crate::sync::without_interrupts;
 
 const FRAME: u64 = 4096;
-const MAX_FRAMES: usize = 1 << 20; // 4 GiB
+/// Only the first GiB is managed: every process address space shares the
+/// kernel's identity map of [0, 1 GiB) and replaces the next GiB with user pages.
+const MAX_FRAMES: usize = 1 << 18;
 static BITMAP: Global<[u64; MAX_FRAMES / 64]> = Global::new([!0; MAX_FRAMES / 64]); // 1 = used
 static INFO: Global<(usize, usize)> = Global::new((0, 0)); // (total usable, free)
 

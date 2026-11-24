@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/nexlang", "crates/nexpkg", "tools/nexc", "tools/nexpkg"]
-exclude = ["kernel"]
+members = ["crates/nexalloc", "crates/nexlang", "crates/nexpkg", "tools/nexc", "tools/nexpkg"]
+exclude = ["kernel", "user/nexrt"]
 
 [workspace.package]
 version = "0.1.0"
