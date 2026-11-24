@@ -8,6 +8,7 @@ extern crate alloc;
 mod arch;
 mod boot;
 mod console;
+mod desktop;
 mod fs;
 mod gdt;
 mod idt;
@@ -22,7 +23,10 @@ mod virtio_blk;
 mod virtio_net;
 mod vmm;
 mod heap;
+mod gfx;
 mod httpd;
+mod input;
+mod io;
 mod keyboard;
 mod net;
 mod serial;
@@ -35,6 +39,7 @@ use console::Color;
 pub extern "C" fn kernel_main(multiboot_info: u64) -> ! {
     serial::init();
     heap::init();
+    gfx::read_vga_font();
     console::clear();
     gdt::init();
     idt::init();
@@ -44,6 +49,9 @@ pub extern "C" fn kernel_main(multiboot_info: u64) -> ! {
     fs::init();
     arch::sti(); // timer + preemptive scheduling start here
     net::init();
+    if desktop::available() {
+        sched::spawn("aurora", alloc::boxed::Box::new(|| desktop::run(1280, 800)));
+    }
     shell::run()
 }
 

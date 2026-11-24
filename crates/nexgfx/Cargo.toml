@@ -1,0 +1,8 @@
+[package]
+name = "nexgfx"
+description = "2D software rendering for NexBitra: surfaces, alpha blending, anti-aliased shapes, bitmap text (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

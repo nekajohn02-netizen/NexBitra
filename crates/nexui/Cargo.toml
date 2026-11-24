@@ -1,0 +1,9 @@
+[package]
+name = "nexui"
+description = "Aurora window-manager logic: z-order, focus, drag/resize, hit-testing (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexgfx = { path = "../nexgfx" }

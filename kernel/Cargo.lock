@@ -14,14 +14,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexgfx"
+version = "0.1.0"
+
+[[package]]
 name = "nexkernel"
 version = "0.1.0"
 dependencies = [
  "nexalloc",
  "nexfs",
+ "nexgfx",
  "nexlang",
  "nexnet",
  "nexpkg",
+ "nexui",
 ]
 
 [[package]]
@@ -35,3 +41,10 @@ version = "0.1.0"
 [[package]]
 name = "nexpkg"
 version = "0.1.0"
+
+[[package]]
+name = "nexui"
+version = "0.1.0"
+dependencies = [
+ "nexgfx",
+]

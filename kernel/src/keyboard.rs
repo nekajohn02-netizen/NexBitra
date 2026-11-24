@@ -6,8 +6,8 @@ use alloc::collections::VecDeque;
 /// Type-ahead queue: input that arrived while a program was running.
 static QUEUE: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 
-const NORMAL: &[u8; 58] = b"\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
-const SHIFT: &[u8; 58] = b"\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+pub const NORMAL: &[u8; 58] = b"\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+pub const SHIFT: &[u8; 58] = b"\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 
 struct State {
     shift: bool,
@@ -18,6 +18,9 @@ static ST: Global<State> = Global::new(State { shift: false, caps: false });
 /// Non-blocking: returns the next input byte from keyboard or serial.
 pub fn try_read() -> Option<u8> {
     crate::sync::without_interrupts(|| {
+        if crate::io::attached_current() {
+            return crate::io::with_current(|t| t.inp.pop_front()).flatten();
+        }
         if let Some(b) = QUEUE.get().pop_front() {
             return Some(b);
         }
@@ -32,6 +35,16 @@ pub fn interrupted() -> bool {
 }
 
 fn interrupted_inner() -> bool {
+    if crate::io::attached_current() {
+        return crate::io::with_current(|t| match t.inp.iter().position(|&b| b == 3) {
+            Some(i) => {
+                t.inp.remove(i);
+                true
+            }
+            None => false,
+        })
+        .unwrap_or(false);
+    }
     while let Some(b) = poll_hw() {
         if b == 3 {
             return true;
@@ -48,8 +61,8 @@ fn poll_hw() -> Option<u8> {
     if let Some(b) = serial::try_get() {
         return Some(if b == b'\r' { b'\n' } else { b });
     }
-    if inb(0x64) & 1 == 0 {
-        return None;
+    if crate::input::gui_active() || inb(0x64) & 1 == 0 {
+        return None; // the desktop owns the PS/2 controller
     }
     let sc = inb(0x60);
     let st = ST.get();

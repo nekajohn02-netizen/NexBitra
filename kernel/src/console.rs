@@ -30,6 +30,9 @@ pub fn set_color(c: Color) {
 }
 
 fn set_color_inner(c: Color) {
+    if crate::io::write_current(ansi(c).as_bytes()) {
+        return;
+    }
     vga::VGA.get().attr = c as u8;
     for b in ansi(c).bytes() {
         serial::put(b);
@@ -41,6 +44,9 @@ pub fn putc(b: u8) {
 }
 
 fn putc_inner(b: u8) {
+    if crate::io::write_current(&[b]) {
+        return;
+    }
     if b == b'\n' {
         serial::put(b'\r');
     }
@@ -53,6 +59,9 @@ pub fn clear() {
 }
 
 fn clear_inner() {
+    if crate::io::write_current(b"\x1b[2J\x1b[H") {
+        return;
+    }
     vga::VGA.get().clear();
     for b in "\x1b[2J\x1b[H".bytes() {
         serial::put(b);

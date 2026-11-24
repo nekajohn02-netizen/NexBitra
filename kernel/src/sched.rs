@@ -77,13 +77,16 @@ pub fn spawn(name: &str, f: Box<dyn FnOnce() + Send>) -> u32 {
         p.add(18).write((top - 8) as u64);
         p.add(19).write(0x10);
     }
-    without_interrupts(|| {
+    let parent = current_id();
+    let id = without_interrupts(|| {
         let s = S.get();
         let id = s.next_id;
         s.next_id += 1;
         s.tasks.push(Task { id, name: name.to_string(), state: State::Ready, rsp: frame as u64, _stack: Some(stack), entry: Some(f), cpu_ticks: 0, cr3: 0, kstack_top: top as u64 });
         id
-    })
+    });
+    crate::io::inherit(parent, id);
+    id
 }
 
 extern "C" fn trampoline() -> ! {
