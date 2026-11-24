@@ -1,0 +1,21 @@
+[package]
+name = "nexkernel"
+version = "0.1.0"
+edition = "2021"
+description = "NexBitra kernel: Assembly boot stage + Rust no_std kernel"
+
+[workspace]
+
+[dependencies]
+nexlang = { path = "../crates/nexlang" }
+nexpkg = { path = "../crates/nexpkg" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1

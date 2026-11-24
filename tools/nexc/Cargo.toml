@@ -1,0 +1,9 @@
+[package]
+name = "nexc"
+description = "Nex language host toolchain: run, check, REPL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexlang = { path = "../../crates/nexlang" }

@@ -1,0 +1,12 @@
+// A first NexBitra application.
+fn fib(n: int) -> int {
+    if n < 2 { return n; }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    println("Hello from NexBitra!");
+    let mut xs = [];
+    for i in 0..10 { xs = push(xs, fib(i)); }
+    println("fib:", xs);
+}

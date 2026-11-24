@@ -1,0 +1,4 @@
+target/
+build/
+*.nex
+!examples/**/*.nex.keep

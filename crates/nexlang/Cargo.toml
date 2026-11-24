@@ -1,0 +1,8 @@
+[package]
+name = "nexlang"
+description = "Nex programming language: lexer, parser and safe interpreter (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

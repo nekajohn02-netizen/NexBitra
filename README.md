@@ -1,0 +1,24 @@
+# NexBitra
+
+نظام تشغيل مستقل بـ **Rust + Assembly** مع لغة **Nex** وصيغة تطبيقات **`.nex`**.
+الخطة الكاملة: [`docs/MASTER_PLAN.md`](docs/MASTER_PLAN.md)
+
+```
+kernel/            النواة (Assembly boot + Rust no_std) + shell
+crates/nexlang/    لغة Nex (lexer, parser, interpreter) — no_std
+crates/nexpkg/     صيغة .nex + SHA-256 — no_std
+tools/nexc/        run / check / REPL على الجهاز المضيف
+tools/nexpkg/      pack / inspect / verify / run
+examples/hello/    أول تطبيق .nex
+scripts/           build.sh, run.sh
+```
+
+## تشغيل
+```bash
+# المتطلبات: rustup nightly + target x86_64-unknown-none، qemu-system-x86, binutils
+./scripts/build.sh
+./scripts/run.sh          # نافذة QEMU + serial
+./scripts/run.sh --nox    # في الـ terminal فقط
+cargo test                # اختبارات اللغة والحزم
+```
+داخل `nsh`: `help`, `sysinfo`, `nex 6*7`, `repl`, `pkg run hello`.

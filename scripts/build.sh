@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Builds host tools, the example .nex package, the kernel, and a QEMU-bootable image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source "$HOME/.cargo/env" 2>/dev/null || true
+mkdir -p build
+cargo build --release -q -p nexc -p nexpkg-cli
+./target/release/nexpkg pack examples/hello -o build/hello.nex
+(cd kernel && cargo build --release -q)
+cp kernel/target/x86_64-unknown-none/release/nexkernel build/nexbitra.elf64
+# QEMU's Multiboot loader needs a 32-bit ELF container; the contents are unchanged.
+objcopy -O elf32-i386 build/nexbitra.elf64 build/nexbitra.elf
+echo "built build/nexbitra.elf ($(stat -c %s build/nexbitra.elf) bytes)"

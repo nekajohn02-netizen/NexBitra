@@ -1,0 +1,14 @@
+[package]
+name = "nexpkg-cli"
+description = "Build, inspect and verify .nex application packages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nexpkg"
+path = "src/main.rs"
+
+[dependencies]
+nexpkg = { path = "../../crates/nexpkg" }
+nexlang = { path = "../../crates/nexlang" }

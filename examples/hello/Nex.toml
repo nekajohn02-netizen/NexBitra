@@ -1,0 +1,6 @@
+name = "hello"
+version = "0.1.0"
+author = "NexBitra"
+description = "First .nex application"
+entry = "main.nx"
+capabilities = ["console"]
