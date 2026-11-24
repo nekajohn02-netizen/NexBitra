@@ -703,10 +703,13 @@ pub struct Monitor {
     last_frames: u64,
     prev_ticks: Vec<(u32, u64)>,
     cpu: Vec<(u32, String, u64, u32)>, // id, name, state ticks, cpu%
+    load: u32,
+    prev_total: (u64, u64),
+    load_hist: Vec<u32>,
 }
 impl Monitor {
     pub fn new() -> Monitor {
-        Monitor { net_hist: vec![0; 120], heap_hist: vec![0; 120], last_sample: 0, last_frames: 0, prev_ticks: Vec::new(), cpu: Vec::new() }
+        Monitor { net_hist: vec![0; 120], heap_hist: vec![0; 120], last_sample: 0, last_frames: 0, prev_ticks: Vec::new(), cpu: Vec::new(), load: 0, prev_total: (0, 0), load_hist: vec![0; 120] }
     }
 }
 fn bar(s: &mut Surface, r: Rect, frac_pct: u32, color: u32) {
@@ -731,24 +734,26 @@ impl App for Monitor {
         String::from("System Monitor")
     }
     fn size(&self) -> (i32, i32) {
-        (560, 430)
+        (560, 460)
     }
     fn paint(&mut self, s: &mut Surface, f: &Font, _focused: bool) {
         s.clear(PANEL);
         let (hu, ht) = heap::stats();
         let (pt, pf) = pmm::stats();
-        s.text(f, 14, 12, "Memory", ACCENT, 1);
-        s.text(f, 14, 36, &format!("Kernel heap  {} / {} MiB", hu >> 20, ht >> 20), TEXT, 1);
-        bar(s, Rect::new(14, 56, s.w - 28, 12), (hu * 100 / ht.max(1)) as u32, ACCENT);
-        s.text(f, 14, 78, &format!("Physical     {} / {} MiB used", (pt - pf) * 4 / 1024, pt * 4 / 1024), TEXT, 1);
-        bar(s, Rect::new(14, 98, s.w - 28, 12), ((pt - pf) * 100 / pt.max(1)) as u32, 0x8B5CF6);
-        s.text(f, 14, 124, "Network (frames/s)", ACCENT, 1);
-        spark(s, Rect::new(14, 146, s.w - 28, 46), &self.net_hist, 0x5EEAD4);
-        s.text(f, 14, 200, "Heap usage history", ACCENT, 1);
-        spark(s, Rect::new(14, 222, s.w - 28, 36), &self.heap_hist, 0xFBBF24);
-        s.text(f, 14, 266, "Tasks", ACCENT, 1);
-        s.text(f, 14, 288, "PID  NAME             CPU", DIM, 1);
-        let mut y = 306;
+        s.text(f, 14, 12, &format!("CPU  {}%", self.load), ACCENT, 1);
+        spark(s, Rect::new(110, 8, s.w - 124, 24), &self.load_hist, if self.load > 70 { 0xF87171 } else { 0x4ADE80 });
+        s.text(f, 14, 40, "Memory", ACCENT, 1);
+        s.text(f, 14, 62, &format!("Kernel heap  {} / {} MiB", hu >> 20, ht >> 20), TEXT, 1);
+        bar(s, Rect::new(14, 82, s.w - 28, 12), (hu * 100 / ht.max(1)) as u32, ACCENT);
+        s.text(f, 14, 102, &format!("Physical     {} / {} MiB used", (pt - pf) * 4 / 1024, pt * 4 / 1024), TEXT, 1);
+        bar(s, Rect::new(14, 122, s.w - 28, 12), ((pt - pf) * 100 / pt.max(1)) as u32, 0x8B5CF6);
+        s.text(f, 14, 146, "Network (frames/s)", ACCENT, 1);
+        spark(s, Rect::new(14, 166, s.w - 28, 40), &self.net_hist, 0x5EEAD4);
+        s.text(f, 14, 212, "Heap usage history", ACCENT, 1);
+        spark(s, Rect::new(14, 232, s.w - 28, 32), &self.heap_hist, 0xFBBF24);
+        s.text(f, 14, 272, "Tasks", ACCENT, 1);
+        s.text(f, 14, 292, "PID  NAME             CPU", DIM, 1);
+        let mut y = 310;
         for (id, name, _t, pct) in self.cpu.iter().take(7) {
             s.text(f, 14, y, &format!("{:<4} {:<16}", id, name), TEXT, 1);
             bar(s, Rect::new(200, y + 2, s.w - 214, 10), *pct, if *pct > 50 { 0xF87171 } else { 0x4ADE80 });
@@ -780,6 +785,12 @@ impl App for Monitor {
             .collect();
         self.cpu.sort_by(|a, b| b.3.cmp(&a.3));
         self.prev_ticks = tasks.iter().map(|t| (t.0, t.3)).collect();
+        let (tot, idle) = (sched::ticks(), sched::idle_ticks());
+        let (dt_tot, dt_idle) = (tot - self.prev_total.0, idle - self.prev_total.1);
+        self.prev_total = (tot, idle);
+        self.load = if dt_tot > 0 { (100 - (dt_idle * 100 / dt_tot).min(100)) as u32 } else { 0 };
+        self.load_hist.remove(0);
+        self.load_hist.push(self.load);
         true
     }
 }

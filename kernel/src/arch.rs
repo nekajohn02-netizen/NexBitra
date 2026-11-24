@@ -107,9 +107,14 @@ pub fn cr2() -> u64 {
 pub fn sti() {
     unsafe { asm!("sti") }
 }
+/// True while the CPU is halted waiting for an interrupt (used to tell idle time from busy time).
+pub static HALTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Sleep the CPU until the next interrupt.
 pub fn wait_irq() {
+    HALTED.store(true, core::sync::atomic::Ordering::Relaxed);
     unsafe { asm!("hlt") }
+    HALTED.store(false, core::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn outw16(port: u16, v: u16) {

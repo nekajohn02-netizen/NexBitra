@@ -10,6 +10,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 const STACK: usize = 256 * 1024;
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
+/// Timer ticks that arrived while the CPU was halted (i.e. nothing useful was running).
+pub static IDLE_TICKS: AtomicU64 = AtomicU64::new(0);
 static BOOT_CR3: AtomicU64 = AtomicU64::new(0);
 static LOADED_CR3: AtomicU64 = AtomicU64::new(0);
 
@@ -43,6 +45,9 @@ static S: Global<Sched> = Global::new(Sched { tasks: Vec::new(), cur: 0, next_id
 
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
+}
+pub fn idle_ticks() -> u64 {
+    IDLE_TICKS.load(Ordering::Relaxed)
 }
 pub fn uptime_ms() -> u64 {
     ticks() * 1000 / HZ
@@ -199,7 +204,13 @@ pub fn schedule(rsp: u64) -> u64 {
     let cur = s.cur;
     if let Some(t) = s.tasks.iter_mut().find(|t| t.id == cur) {
         t.rsp = rsp;
-        t.cpu_ticks += 1;
+        // The flag describes the context that was just interrupted; consume it so it cannot
+        // leak into whichever task we switch to.
+        if crate::arch::HALTED.swap(false, Ordering::Relaxed) {
+            IDLE_TICKS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            t.cpu_ticks += 1;
+        }
         if t.state == State::Running {
             t.state = State::Ready;
         }

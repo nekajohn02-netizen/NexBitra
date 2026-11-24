@@ -91,6 +91,8 @@ struct Desktop {
     cursor_dirty: bool,
     /// Region of `scene` that changed since the last present.
     damage: Option<Rect>,
+    /// Scene area that must be recomposed (window moved/resized, content changed).
+    pending: Option<Rect>,
     cursor_old: (i32, i32),
     last_tick: u64,
     clock: String,
@@ -298,8 +300,16 @@ impl Desktop {
             self.scene_dirty = true;
         } else if moved {
             if self.wm.is_dragging() {
+                // Only the area covered by the window before and after the move needs redrawing.
+                let rect_of = |wm: &Wm| wm.focus.and_then(|f| wm.get(f)).map(|w| w.rect.inset(-24));
+                let before = rect_of(&self.wm);
                 self.wm.mouse_move(x, y);
-                self.scene_dirty = true;
+                if let (Some(a), Some(b)) = (before, rect_of(&self.wm)) {
+                    let r = a.union(&b);
+                    self.pending = Some(self.pending.map_or(r, |p| p.union(&r)));
+                } else {
+                    self.scene_dirty = true;
+                }
             } else if let Some(id) = self.wm.capture() {
                 let (lx, ly) = self.local(id, x, y);
                 self.send_mouse(id, MouseEv::Move { x: lx, y: ly, buttons });
@@ -417,58 +427,33 @@ impl Desktop {
         }
     }
 
-    fn compose(&mut self) {
+    /// Redraw `region` of the scene by painting everything that intersects it, back to front.
+    /// All primitives clip to the region, so cost is proportional to its area.
+    fn compose(&mut self, region: Rect) {
+        let Some(region) = region.intersect(&Rect::new(0, 0, self.wm.screen_w, self.wm.screen_h)) else { return };
+        self.scene.set_clip(region);
         let wp = core::mem::replace(&mut self.wallpaper, Surface::new(1, 1, 0));
-        self.scene.blit(&wp, 0, 0);
+        self.scene.blit_part(&wp, region, region.x, region.y);
         self.wallpaper = wp;
         for i in 0..self.wm.wins.len() {
-            if !self.wm.wins[i].minimized {
+            let w = &self.wm.wins[i];
+            // shadows extend ~20 px beyond the window
+            if !w.minimized && w.rect.inset(-22).intersect(&region).is_some() {
                 self.draw_window(i);
             }
         }
-        self.draw_taskbar();
+        if region.y + region.h > self.wm.screen_h - TASKBAR_H {
+            self.draw_taskbar();
+        }
         if self.menu {
             self.draw_menu();
         }
-        self.scene_dirty = false;
-        self.damage = Some(Rect::new(0, 0, self.wm.screen_w, self.wm.screen_h));
+        self.scene.reset_clip();
+        self.add_damage(region);
     }
 
     fn add_damage(&mut self, r: Rect) {
         self.damage = Some(self.damage.map_or(r, |d| d.union(&r)));
-    }
-
-    /// True if window `id`'s client area is not covered by anything (so it can be redrawn alone).
-    fn partial_ok(&self, id: u32) -> bool {
-        if self.menu {
-            return false;
-        }
-        let Some(i) = self.wm.wins.iter().position(|w| w.id == id) else { return false };
-        let w = &self.wm.wins[i];
-        if w.minimized {
-            return false;
-        }
-        let c = w.client();
-        !self.wm.wins[i + 1..].iter().any(|o| !o.minimized && o.rect.intersect(&c).is_some())
-            && c.intersect(&Rect::new(0, 0, self.wm.screen_w, self.wm.screen_h - TASKBAR_H)) == Some(c)
-    }
-
-    fn redraw_content(&mut self, id: u32) {
-        let Some(w) = self.wm.get(id).cloned() else { return };
-        let focused = self.wm.focus == Some(id);
-        let c = w.client();
-        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
-            if e.surf.w != c.w || e.surf.h != c.h {
-                self.scene_dirty = true;
-                return;
-            }
-            e.app.paint(&mut e.surf, &self.font, focused);
-            e.dirty = false;
-            let old = self.scene.set_clip(c);
-            self.scene.blit(&e.surf, c.x, c.y);
-            self.scene.set_clip(old);
-            self.add_damage(c);
-        }
     }
 
     fn present(&mut self) {
@@ -525,6 +510,7 @@ pub fn run(w: i32, h: i32) -> ! {
         scene_dirty: true,
         cursor_dirty: true,
         damage: None,
+        pending: None,
         cursor_old: (w / 2, h / 2),
         last_tick: 0,
         clock: String::new(),
@@ -572,30 +558,47 @@ pub fn run(w: i32, h: i32) -> ! {
                 }
             }
         }
-        // Content-only changes redraw just that window when nothing overlaps it.
-        if !d.scene_dirty {
-            let dirty_ids: Vec<u32> = d.entries.iter().filter(|e| e.dirty).map(|e| e.id).collect();
-            for id in dirty_ids {
-                if d.partial_ok(id) {
-                    d.redraw_content(id);
-                } else {
-                    d.scene_dirty = true;
-                }
-            }
-        }
+        let full = Rect::new(0, 0, d.wm.screen_w, d.wm.screen_h);
         if d.scene_dirty {
             let t0 = sched::uptime_ms();
-            d.compose();
+            d.compose(full);
+            d.scene_dirty = false;
             let t1 = sched::uptime_ms();
             d.present();
             let t2 = sched::uptime_ms();
-            if t2 - t0 > 40 {
-                crate::println!("[aurora] slow frame: compose {} ms, present {} ms", t1 - t0, t2 - t1);
+            if t2 - t0 > 60 {
+                crate::println!("[aurora] full frame: compose {} ms, present {} ms", t1 - t0, t2 - t1);
             }
-        } else if d.cursor_dirty || d.damage.is_some() {
-            d.present();
         } else {
-            sched::sleep_ms(2);
+            // Content-only changes: repaint just the affected window areas (correct under overlap).
+            let mut region: Option<Rect> = None;
+            for e in d.entries.iter().filter(|e| e.dirty) {
+                if let Some(w) = d.wm.get(e.id) {
+                    if !w.minimized {
+                        let c = w.client();
+                        region = Some(region.map_or(c, |r| r.union(&c)));
+                    }
+                }
+            }
+            for e in d.entries.iter_mut().filter(|e| e.dirty && d.wm.get(e.id).is_some_and(|w| w.minimized)) {
+                e.dirty = false;
+            }
+            if let Some(p) = d.pending.take() {
+                region = Some(region.map_or(p, |r| r.union(&p)));
+            }
+            if let Some(r) = region {
+                let t0 = sched::uptime_ms();
+                d.compose(r);
+                let dt = sched::uptime_ms() - t0;
+                if dt > 60 {
+                    crate::println!("[aurora] partial frame {}x{}: compose {} ms", r.w, r.h, dt);
+                }
+            }
+            if d.cursor_dirty || d.damage.is_some() {
+                d.present();
+            } else {
+                sched::sleep_ms(2);
+            }
         }
         let _ = blend;
     }
