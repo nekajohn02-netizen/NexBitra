@@ -3,6 +3,21 @@ use crate::arch::{inl, outl};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub fn cfg_read(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+    read(bus, dev, func, off)
+}
+
+pub fn cfg_write(bus: u8, dev: u8, func: u8, off: u8, v: u32) {
+    let addr = 0x8000_0000 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xFC);
+    outl(0xCF8, addr);
+    outl(0xCFC, v);
+}
+
+/// Find the first device with this vendor/device id.
+pub fn find(vendor: u16, device: u16) -> Option<Device> {
+    scan().into_iter().find(|d| d.vendor == vendor && d.device == device)
+}
+
 fn read(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
     let addr = 0x8000_0000 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (off as u32 & 0xFC);
     outl(0xCF8, addr);

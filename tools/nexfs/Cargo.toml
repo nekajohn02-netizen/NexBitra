@@ -1,0 +1,13 @@
+[package]
+name = "nexfs-cli"
+description = "Create and manage NexFS disk images from the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nexfs"
+path = "src/main.rs"
+
+[dependencies]
+nexfs = { path = "../../crates/nexfs" }

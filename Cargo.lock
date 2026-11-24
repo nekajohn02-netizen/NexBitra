@@ -14,6 +14,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexfs"
+version = "0.1.0"
+dependencies = [
+ "nexpkg",
+]
+
+[[package]]
+name = "nexfs-cli"
+version = "0.1.0"
+dependencies = [
+ "nexfs",
+]
+
+[[package]]
 name = "nexlang"
 version = "0.1.0"
 

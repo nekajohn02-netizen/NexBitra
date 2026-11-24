@@ -1,6 +1,6 @@
 //! The NexBitra command shell (`nsh`).
 use crate::console::{self, Color};
-use crate::{arch, heap, keyboard, pci, pmm, print, println, sched, user};
+use crate::{arch, fs, heap, keyboard, pci, pmm, print, println, sched, user};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -92,7 +92,7 @@ fn banner() {
     println!(r" | |\  |  __/>  <| |_) | | |_| | | (_| |");
     println!(r" |_| \_|\___/_/\_\____/|_|\__|_|  \__,_|");
     console::set_color(Color::Default);
-    println!(" NexBitra OS v0.3  -  Rust + Assembly  -  Nex language runtime");
+    println!(" NexBitra OS v0.4  -  Rust + Assembly  -  Nex language runtime");
     println!(" Type `help` for commands.\n");
 }
 
@@ -175,6 +175,16 @@ fn usertest() {
     println!("kernel survived all attacks. physical frames before/after: {}/{} (leak: {})", free_before, free_after, free_before as i64 - free_after as i64);
 }
 
+fn now() -> u64 {
+    sched::uptime_ms()
+}
+
+fn show_fs_err(e: nexfs::Error) {
+    console::set_color(Color::Red);
+    println!("fs: {}", e);
+    console::set_color(Color::Default);
+}
+
 fn warn(msg: &str) {
     console::set_color(Color::Yellow);
     println!("{}", msg);
@@ -217,23 +227,78 @@ impl Shell {
                 println!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} (RTC)", y, mo, d, h, mi, s);
             }
             "ls" => {
-                for (n, c) in &self.files {
-                    println!("{:<16} {:>6} bytes", n, c.len());
+                if fs::mounted() {
+                    let rows = fs::with(|f| f.list()).unwrap_or_default();
+                    for i in rows.iter().filter(|i| i.name.starts_with(rest)) {
+                        println!("{:<34} {:>9} bytes", i.name, i.size);
+                    }
+                } else {
+                    for (n, c) in &self.files {
+                        println!("{:<34} {:>9} bytes  (RAM)", n, c.len());
+                    }
                 }
             }
-            "cat" => match self.files.get(rest) {
-                Some(c) => print!("{}", c),
-                None => warn("cat: no such file"),
+            "cat" => match self.try_load(rest) {
+                Err(Some(e)) => show_fs_err(e),
+                Err(None) => warn("cat: no such file"),
+                Ok(bytes) => {
+                    let shown = &bytes[..bytes.len().min(16 * 1024)];
+                    print!("{}", String::from_utf8_lossy(shown));
+                    if bytes.len() > shown.len() {
+                        println!("\n... ({} more bytes)", bytes.len() - shown.len());
+                    }
+                }
             },
             "write" => match rest.split_once(' ') {
                 Some((name, text)) => {
-                    self.files.insert(name.to_string(), format!("{}\n", text));
+                    let data = format!("{}\n", text);
+                    if fs::mounted() {
+                        if let Some(Err(e)) = fs::with(|f| f.write(name, data.as_bytes(), now())) {
+                            show_fs_err(e);
+                        }
+                    } else {
+                        self.files.insert(name.to_string(), data);
+                    }
                 }
                 None => warn("usage: write <name> <text>"),
             },
             "rm" => {
-                if self.files.remove(rest).is_none() {
+                if fs::mounted() {
+                    if let Some(Err(e)) = fs::with(|f| f.remove(rest)) {
+                        show_fs_err(e);
+                    }
+                } else if self.files.remove(rest).is_none() {
                     warn("rm: no such file");
+                }
+            }
+            "df" => println!("{}", fs::describe()),
+            "fsck" => match fs::with(|f| f.fsck()) {
+                Some(Ok(r)) => {
+                    println!("{} file(s) checked", r.files);
+                    for n in &r.bad_hash {
+                        println!("  DAMAGED (SHA-256 mismatch): {}", n);
+                    }
+                    for n in &r.out_of_range {
+                        println!("  extent out of range: {}", n);
+                    }
+                    for (a, b) in &r.overlaps {
+                        println!("  extents overlap: {} / {}", a, b);
+                    }
+                    if r.is_clean() {
+                        println!("filesystem clean");
+                    }
+                }
+                Some(Err(e)) => show_fs_err(e),
+                None => warn("fsck: no mounted filesystem"),
+            },
+            "format" => {
+                if rest == "yes" {
+                    match fs::format() {
+                        Ok(()) => println!("formatted: {}", fs::describe()),
+                        Err(e) => show_fs_err(e),
+                    }
+                } else {
+                    warn("this ERASES the disk. type `format yes` to confirm");
                 }
             }
             "nex" => {
@@ -243,8 +308,8 @@ impl Shell {
                     run_nex(rest, ShellHost::user());
                 }
             }
-            "run" => match self.files.get(rest) {
-                Some(src) => run_sandboxed(rest, &src.clone(), ["console", "time", "crypto", "random"].map(String::from).to_vec()),
+            "run" => match self.load(rest) {
+                Some(src) => run_sandboxed(rest, &String::from_utf8_lossy(&src), ["console", "time", "crypto", "random"].map(String::from).to_vec()),
                 None => warn("usage: run <file.nx>   (see `ls`)"),
             },
             "repl" => self.repl(),
@@ -304,6 +369,32 @@ impl Shell {
         }
     }
 
+    /// Read a file from the disk if mounted, else from the RAM filesystem.
+    /// `Err(None)` = not found; `Err(Some(e))` = the filesystem reported a real problem.
+    fn try_load(&self, name: &str) -> Result<Vec<u8>, Option<nexfs::Error>> {
+        if fs::mounted() {
+            match fs::with(|f| f.read(name)) {
+                Some(Ok(d)) => Ok(d),
+                Some(Err(nexfs::Error::NotFound)) | None => Err(None),
+                Some(Err(e)) => Err(Some(e)),
+            }
+        } else {
+            self.files.get(name).map(|s| s.clone().into_bytes()).ok_or(None)
+        }
+    }
+
+    /// Like `try_load`, but reports filesystem errors itself.
+    fn load(&self, name: &str) -> Option<Vec<u8>> {
+        match self.try_load(name) {
+            Ok(d) => Some(d),
+            Err(Some(e)) => {
+                show_fs_err(e);
+                None
+            }
+            Err(None) => None,
+        }
+    }
+
     fn repl(&mut self) {
         println!("Nex REPL. `fn`/`let` definitions persist. `:q` to exit.");
         let mut history = String::new();
@@ -333,20 +424,25 @@ impl Shell {
         match (it.next(), it.next()) {
             (Some("list"), _) | (None, _) => {
                 for (n, b) in BUILTIN_PKGS {
-                    match Package::parse(b) {
-                        Ok(p) => match p.manifest() {
-                            Ok(m) => println!("{:<12} v{:<8} caps: [{}]  ({} bytes)", n, m.version, m.capabilities.join(", "), b.len()),
-                            Err(e) => warn(&format!("{}: {}", n, e)),
-                        },
-                        Err(e) => warn(&format!("{}: {}", n, e)),
+                    describe_pkg(n, b, "built-in");
+                }
+                let disk: Vec<String> = fs::with(|f| f.list().into_iter().map(|i| i.name).filter(|n| n.starts_with("apps/") && n.ends_with(".nex")).collect()).unwrap_or_default();
+                for n in disk {
+                    if let Some(b) = self.load(&n) {
+                        describe_pkg(&n, &b, "disk");
                     }
                 }
             }
             (Some("run"), Some(name)) => {
-                let Some((_, bytes)) = BUILTIN_PKGS.iter().find(|(n, _)| *n == name) else {
-                    return warn("pkg: no such package");
+                let bytes: Vec<u8> = match BUILTIN_PKGS.iter().find(|(n, _)| *n == name) {
+                    Some((_, b)) => b.to_vec(),
+                    None => match self.try_load(&format!("apps/{}.nex", name)).or_else(|_| self.try_load(name)) {
+                        Ok(b) => b,
+                        Err(Some(e)) => return show_fs_err(e),
+                        Err(None) => return warn("pkg: no such package (built-in or apps/<name>.nex on disk)"),
+                    },
                 };
-                let pkg = match Package::parse(bytes) {
+                let pkg = match Package::parse(&bytes) {
                     Ok(p) => p,
                     Err(e) => return warn(&format!("pkg: refusing to run: {}", e)),
                 };
@@ -362,13 +458,21 @@ impl Shell {
     }
 }
 
+fn describe_pkg(name: &str, bytes: &[u8], origin: &str) {
+    match Package::parse(bytes).and_then(|p| p.manifest()) {
+        Ok(m) => println!("{:<22} v{:<7} [{}] caps: [{}]  ({} bytes)", name, m.version, origin, m.capabilities.join(", "), bytes.len()),
+        Err(e) => warn(&format!("{}: {}", name, e)),
+    }
+}
+
 fn help() {
     println!("NexBitra shell commands:");
     for (c, d) in [
         ("help", "this help"),
         ("about / sysinfo", "banner / system information"),
         ("clear, echo, time, mem", "basic utilities"),
-        ("ls, cat, write, rm", "RAM filesystem (write <name> <text>)"),
+        ("ls [prefix], cat, write, rm", "files (NexFS on disk if present, else RAM)"),
+        ("df, fsck, format yes", "filesystem info / verify all checksums / erase+format disk"),
         ("nex <code>", "run Nex code in the shell itself (trusted, fast)"),
         ("repl", "interactive Nex REPL"),
         ("run <file.nx>", "run a script in an isolated ring-3 process"),
@@ -387,12 +491,13 @@ fn help() {
 fn sysinfo() {
     let (u, t) = heap::stats();
     let rows: Vec<(&str, String)> = alloc::vec![
-        ("OS", "NexBitra 0.3 (x86_64)".to_string()),
+        ("OS", "NexBitra 0.4 (x86_64)".to_string()),
         ("Kernel", "Rust no_std + Assembly boot stage".to_string()),
         ("CPU", arch::cpu_brand()),
         ("Heap", format!("{} / {} MiB", u >> 20, t >> 20)),
         ("Language", format!("Nex {}", env!("CARGO_PKG_VERSION"))),
         ("Packages", ".nex v1 (SHA-256 integrity)".to_string()),
+        ("Storage", fs::describe()),
         ("Memory", format!("{} MiB usable physical", pmm::stats().0 * 4 / 1024)),
         ("Uptime", format!("{} s", sched::uptime_ms() / 1000)),
         ("Tasks", format!("{} (preemptive, {} Hz), {} user process(es)", sched::list().len(), crate::pic::HZ, user::count())),

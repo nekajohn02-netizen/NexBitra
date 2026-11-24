@@ -1,0 +1,9 @@
+[package]
+name = "nexfs"
+description = "NexFS: crash-safe copy-on-write filesystem with per-file SHA-256 and self-healing metadata (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexpkg = { path = "../nexpkg" }

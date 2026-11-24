@@ -8,6 +8,7 @@ extern crate alloc;
 mod arch;
 mod boot;
 mod console;
+mod fs;
 mod gdt;
 mod idt;
 mod isr;
@@ -17,6 +18,7 @@ mod pmm;
 mod sched;
 mod sync;
 mod user;
+mod virtio_blk;
 mod vmm;
 mod heap;
 mod keyboard;
@@ -36,6 +38,7 @@ pub extern "C" fn kernel_main(multiboot_info: u64) -> ! {
     unsafe { pmm::init(multiboot_info) };
     pic::init();
     sched::init();
+    fs::init();
     arch::sti(); // timer + preemptive scheduling start here
     shell::run()
 }

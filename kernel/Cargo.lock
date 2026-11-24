@@ -7,10 +7,18 @@ name = "nexalloc"
 version = "0.1.0"
 
 [[package]]
+name = "nexfs"
+version = "0.1.0"
+dependencies = [
+ "nexpkg",
+]
+
+[[package]]
 name = "nexkernel"
 version = "0.1.0"
 dependencies = [
  "nexalloc",
+ "nexfs",
  "nexlang",
  "nexpkg",
 ]

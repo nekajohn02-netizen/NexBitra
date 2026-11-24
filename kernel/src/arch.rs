@@ -111,3 +111,12 @@ pub fn sti() {
 pub fn wait_irq() {
     unsafe { asm!("hlt") }
 }
+
+pub fn outw16(port: u16, v: u16) {
+    outw(port, v)
+}
+pub fn inw(port: u16) -> u16 {
+    let v: u16;
+    unsafe { asm!("in ax, dx", in("dx") port, out("ax") v, options(nomem, nostack, preserves_flags)) }
+    v
+}

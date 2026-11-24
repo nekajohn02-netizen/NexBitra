@@ -4,5 +4,6 @@
 #   scripts/run.sh --nox    terminal only (no window)
 cd "$(dirname "$0")/.."
 ARGS=(-kernel build/nexbitra.elf -m 256M -no-reboot -serial mon:stdio)
+[[ -f build/disk.img ]] && ARGS+=(-drive file=build/disk.img,if=none,id=d0,format=raw -device virtio-blk-pci,drive=d0,disable-modern=on)
 [[ "${1:-}" == "--nox" ]] && ARGS+=(-display none)
 exec qemu-system-x86_64 "${ARGS[@]}"

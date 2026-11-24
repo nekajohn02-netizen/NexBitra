@@ -10,6 +10,7 @@ description = "NexBitra kernel: Assembly boot stage + Rust no_std kernel"
 nexlang = { path = "../crates/nexlang" }
 nexpkg = { path = "../crates/nexpkg" }
 nexalloc = { path = "../crates/nexalloc" }
+nexfs = { path = "../crates/nexfs" }
 
 [profile.dev]
 panic = "abort"
