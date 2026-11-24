@@ -1,12 +1,21 @@
 //! NexBitra kernel (v0.1) — Rust, `no_std`.
 #![no_std]
 #![no_main]
+#![feature(abi_x86_interrupt)]
 
 extern crate alloc;
 
 mod arch;
 mod boot;
 mod console;
+mod gdt;
+mod idt;
+mod isr;
+mod pci;
+mod pic;
+mod pmm;
+mod sched;
+mod sync;
 mod heap;
 mod keyboard;
 mod serial;
@@ -16,10 +25,16 @@ mod vga;
 use console::Color;
 
 #[no_mangle]
-pub extern "C" fn kernel_main(_multiboot_info: u64) -> ! {
+pub extern "C" fn kernel_main(multiboot_info: u64) -> ! {
     serial::init();
     heap::init();
     console::clear();
+    gdt::init();
+    idt::init();
+    unsafe { pmm::init(multiboot_info) };
+    pic::init();
+    sched::init();
+    arch::sti(); // timer + preemptive scheduling start here
     shell::run()
 }
 

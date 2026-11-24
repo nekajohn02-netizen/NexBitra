@@ -90,3 +90,24 @@ pub fn rtc() -> (u32, u8, u8, u8, u8, u8) {
     }
     (2000 + y as u32, mo, d, h & 0x7F, mi, s)
 }
+
+pub fn outl(port: u16, v: u32) {
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack, preserves_flags)) }
+}
+pub fn inl(port: u16) -> u32 {
+    let v: u32;
+    unsafe { asm!("in eax, dx", in("dx") port, out("eax") v, options(nomem, nostack, preserves_flags)) }
+    v
+}
+pub fn cr2() -> u64 {
+    let v: u64;
+    unsafe { asm!("mov {}, cr2", out(reg) v, options(nomem, nostack)) }
+    v
+}
+pub fn sti() {
+    unsafe { asm!("sti") }
+}
+/// Sleep the CPU until the next interrupt.
+pub fn wait_irq() {
+    unsafe { asm!("hlt") }
+}

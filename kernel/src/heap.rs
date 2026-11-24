@@ -50,6 +50,16 @@ fn round(size: usize) -> usize {
 
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        crate::sync::without_interrupts(|| self.alloc_inner(layout))
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        crate::sync::without_interrupts(|| self.dealloc_inner(ptr, layout))
+    }
+}
+
+impl Allocator {
+    unsafe fn alloc_inner(&self, layout: Layout) -> *mut u8 {
         if layout.align() > GRAN {
             return null_mut();
         }
@@ -77,7 +87,7 @@ unsafe impl GlobalAlloc for Allocator {
         null_mut()
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+    unsafe fn dealloc_inner(&self, ptr: *mut u8, layout: Layout) {
         let h = self.0.get();
         let size = round(layout.size());
         h.used -= size;

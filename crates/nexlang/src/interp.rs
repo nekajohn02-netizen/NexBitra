@@ -67,6 +67,11 @@ pub trait Host {
     fn should_stop(&mut self) -> bool {
         false
     }
+    /// Host-provided functions (time, crypto, files, ...). Return `None` if the
+    /// name is unknown; `Some(Err(..))` to deny (e.g. missing capability).
+    fn ext_call(&mut self, _name: &str, _args: &[Value]) -> Option<Result<Value, String>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -350,8 +355,21 @@ impl<'h> Interpreter<'h> {
                 Ok(Value::Array(out))
             }
             Expr::Index(base, idx, pos) => {
-                let b = self.eval(base)?;
                 let i = self.eval(idx)?;
+                if let (Expr::Var(n, vpos), Value::Int(iv)) = (&**base, &i) {
+                    // Fast path: index in place, no clone of the container.
+                    let slot = self
+                        .lookup(n)
+                        .ok_or_else(|| Error::new(*vpos, format!("cannot find value `{}` in this scope", n)))?;
+                    if let Value::Array(items) = &slot.value {
+                        return usize::try_from(*iv)
+                            .ok()
+                            .and_then(|u| items.get(u))
+                            .cloned()
+                            .ok_or_else(|| Error::new(*pos, format!("index out of bounds: len is {} but index is {}", items.len(), iv)));
+                    }
+                }
+                let b = self.eval(base)?;
                 match (b, i) {
                     (Value::Array(items), Value::Int(i)) => {
                         let len = items.len();
@@ -485,13 +503,98 @@ impl<'h> Interpreter<'h> {
                     _ => Err(Error::new(pos, format!("wrong number of arguments to `{}`", name))),
                 }
             }
+            "pop" => match args.into_iter().next() {
+                Some(Value::Array(mut a)) if !a.is_empty() => {
+                    a.pop();
+                    Ok(Value::Array(a))
+                }
+                _ => Err(Error::new(pos, "`pop` expects a non-empty array")),
+            },
+            "reverse" => match args.into_iter().next() {
+                Some(Value::Array(mut a)) => {
+                    a.reverse();
+                    Ok(Value::Array(a))
+                }
+                Some(Value::Str(s)) => Ok(Value::Str(s.chars().rev().collect())),
+                _ => Err(Error::new(pos, "`reverse` expects array or str")),
+            },
+            "sort" => match args.into_iter().next() {
+                Some(Value::Array(mut a)) => {
+                    if a.iter().all(|v| matches!(v, Value::Int(_))) {
+                        a.sort_by_key(|v| if let Value::Int(i) = v { *i } else { 0 });
+                    } else if a.iter().all(|v| matches!(v, Value::Str(_))) {
+                        a.sort_by(|x, y| match (x, y) {
+                            (Value::Str(x), Value::Str(y)) => x.cmp(y),
+                            _ => core::cmp::Ordering::Equal,
+                        });
+                    } else {
+                        return Err(Error::new(pos, "`sort` needs an array of all ints or all strs"));
+                    }
+                    Ok(Value::Array(a))
+                }
+                _ => Err(Error::new(pos, "`sort` expects an array")),
+            },
+            "range" => match args.as_slice() {
+                [Value::Int(n)] if *n >= 0 && *n <= 1_000_000 => Ok(Value::Array((0..*n).map(Value::Int).collect())),
+                _ => Err(Error::new(pos, "`range` expects an int in 0..=1000000")),
+            },
+            "slice" => match args.as_slice() {
+                [Value::Array(a), Value::Int(i), Value::Int(j)] => {
+                    let (i, j) = (*i, *j);
+                    if i < 0 || j < i || j as usize > a.len() {
+                        return Err(Error::new(pos, format!("slice {}..{} out of bounds (len {})", i, j, a.len())));
+                    }
+                    Ok(Value::Array(a[i as usize..j as usize].to_vec()))
+                }
+                _ => Err(Error::new(pos, "`slice` expects (array, int, int)")),
+            },
+            "contains" => match args.as_slice() {
+                [Value::Array(a), v] => Ok(Value::Bool(a.contains(v))),
+                [Value::Str(s), Value::Str(t)] => Ok(Value::Bool(s.contains(t.as_str()))),
+                _ => Err(Error::new(pos, "`contains` expects (array, value) or (str, str)")),
+            },
+            "split" => match args.as_slice() {
+                [Value::Str(s), Value::Str(sep)] if !sep.is_empty() => {
+                    Ok(Value::Array(s.split(sep.as_str()).map(|p| Value::Str(p.to_string())).collect()))
+                }
+                _ => Err(Error::new(pos, "`split` expects (str, non-empty str)")),
+            },
+            "join" => match args.as_slice() {
+                [Value::Array(a), Value::Str(sep)] => {
+                    let parts: Vec<String> = a.iter().map(|v| v.to_string()).collect();
+                    Ok(Value::Str(parts.join(sep)))
+                }
+                _ => Err(Error::new(pos, "`join` expects (array, str)")),
+            },
+            "upper" | "lower" | "trim" => match args.as_slice() {
+                [Value::Str(s)] => Ok(Value::Str(match name {
+                    "upper" => s.to_uppercase(),
+                    "lower" => s.to_lowercase(),
+                    _ => s.trim().to_string(),
+                })),
+                _ => Err(Error::new(pos, format!("`{}` expects a str", name))),
+            },
+            "ord" => match args.as_slice() {
+                [Value::Str(s)] if s.chars().count() == 1 => Ok(Value::Int(s.chars().next().map_or(0, |c| c as i64))),
+                _ => Err(Error::new(pos, "`ord` expects a one-character str")),
+            },
+            "chr" => match args.as_slice() {
+                [Value::Int(i)] => u32::try_from(*i)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(|c| Value::Str(c.to_string()))
+                    .ok_or_else(|| Error::new(pos, "invalid code point")),
+                _ => Err(Error::new(pos, "`chr` expects an int")),
+            },
             _ => {
-                let f = self
-                    .funcs
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| Error::new(pos, format!("cannot find function `{}`", name)))?;
-                self.call_user(&f, args, pos)
+                if let Some(f) = self.funcs.get(name).cloned() {
+                    return self.call_user(&f, args, pos);
+                }
+                match self.host.ext_call(name, &args) {
+                    Some(Ok(v)) => Ok(v),
+                    Some(Err(m)) => Err(Error::new(pos, m)),
+                    None => Err(Error::new(pos, format!("cannot find function `{}`", name))),
+                }
             }
         }
     }

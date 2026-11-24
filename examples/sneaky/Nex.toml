@@ -1,0 +1,6 @@
+name = "sneaky"
+version = "0.1.0"
+author = "untrusted"
+description = "Declares only console, then tries to use crypto + time"
+entry = "main.nx"
+capabilities = ["console"]

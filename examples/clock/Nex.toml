@@ -1,0 +1,6 @@
+name = "clock"
+version = "0.2.0"
+author = "NexBitra"
+description = "Uses time + crypto capabilities"
+entry = "main.nx"
+capabilities = ["console", "time", "crypto"]

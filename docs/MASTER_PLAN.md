@@ -17,16 +17,21 @@
 | وكلاء AI خطرون على الجهاز | الوكيل يعمل داخل sandbox بـ capability tokens مؤقتة وسجل تدقيق |
 | تضخم النظام وبطؤه | نواة صغيرة، بدون خدمات خلفية افتراضية، إقلاع < 1 ثانية |
 
-## 1. ما هو منجز الآن (v0.1) — مُختبر فعلياً
+## 1. ما هو منجز الآن (v0.2) — مُختبر فعلياً في QEMU
 - **Boot بـ Assembly**: Multiboot → 32-bit → paging (4GiB) → long mode → Rust (`kernel/src/boot.rs`).
-- **نواة Rust `no_std`**: heap allocator (free-list + coalescing)، VGA + Serial، كيبورد PS/2، RTC، CPUID، panic handler.
-- **لغة Nex** (`crates/nexlang`): lexer/parser/interpreter، immutable افتراضياً، حسابات checked، فحص حدود المصفوفات، حد للـ fuel والـ recursion، رسائل أخطاء بموقع السطر/العمود. نفس الكود يعمل في النواة وعلى الجهاز المضيف.
-- **صيغة `.nex`** (`crates/nexpkg`): حاوية بـ header + جدول أقسام + manifest + **SHA-256** (اختبارات NIST) + parser دفاعي. الـ manifest يعلن الـ capabilities، والنواة ترفض الحزمة التالفة.
-- **موجه أوامر `nsh`**: help, sysinfo, mem, time, RAM-fs (ls/cat/write/rm), `nex`, `repl`, `run`, `pkg`, reboot/poweroff، تحمّل Ctrl+C، type-ahead.
-- **أدوات مضيفة**: `nexc` (run/check/REPL)، `nexpkg` (pack/inspect/verify/run). 10 اختبارات تعمل.
-- تشغيل: `./scripts/build.sh && ./scripts/run.sh`
+- **النواة (Rust `no_std`)**:
+  - GDT + TSS (مع IST مخصص لـ double-fault)، IDT، معالجات استثناءات (#DE #BP #UD #DF #GP #PF) بتقارير مقروءة.
+  - PIC + PIT بتردد 100Hz، **Scheduler استباقي** (round-robin، 10ms) مع تبديل سياق مكتوب بالـ Assembly (`isr.rs`)، مهام kernel threads بـ stacks خاصة، sleep/kill/ps.
+  - **مدير الذاكرة الفيزيائية** (bitmap) يقرأ خريطة Multiboot، heap allocator، أقسام حرجة بتعطيل المقاطعات.
+  - **PCI enumeration**، RTC، CPUID، VGA + Serial + PS/2.
+- **لغة Nex**: lexer/parser/interpreter (no_std)، immutable افتراضياً، checked arithmetic، فحص حدود، fuel + recursion limits، أخطاء بموقع. مكتبة قياسية (sort, split, join, slice, range, upper/lower/trim, ord/chr, ...) وواجهة `Host::ext_call` لدوال النظام.
+- **نموذج الصلاحيات (Capabilities) يعمل فعلاً**: الدوال الحساسة (`sleep/ticks` ← `time`، `sha256` ← `crypto`، `random`) ترفضها النواة لأي حزمة لم تُعلن عنها في manifest (انظر `pkg run sneaky`).
+- **صيغة `.nex`**: header + أقسام + manifest + SHA-256 (متجهات NIST) + parser دفاعي؛ النواة ترفض أي حزمة معدّلة.
+- **موجه الأوامر `nsh`**: `help sysinfo mem uptime lspci ps spawn kill sleep nex repl run pkg ls cat write rm int3 crash reboot poweroff`.
+- **أدوات مضيفة**: `nexc` (run/check/REPL)، `nexpkg` (pack/inspect/verify/run). `scripts/qtest.sh` لاختبار النواة آلياً عبر serial.
 
-**حدود صادقة لـ v0.1:** مفسّر (ليس compiler)، لا interrupts/جدولة/multitasking بعد، لا شبكة/قرص/GPU/UI رسومي، التوقيع الرقمي غير مفعّل (hash فقط)، لا نموذج AI بعد.
+**حدود صادقة لـ v0.2:** كل شيء في ring0 (لا عزل user-space بعد)، مفسّر وليس compiler، لا شبكة/قرص/GPU/UI رسومي، لا توقيع رقمي (hash فقط)، لا نموذج AI بعد.
+**المتبقي من M1:** ring3 + syscalls + ذاكرة افتراضية لكل عملية (page tables)، APIC/SMP، IPC.
 
 ## 2. المعمارية
 ```
@@ -131,8 +136,8 @@ CI: build + unit + QEMU boot tests آلية (مثل اختبار serial الحا
 - مشروع بهذا الحجم = **فريق** (نواة، شبكة، UI، لغة، AI، أمان) على سنوات. أقصر مسار للقيمة: **M1→M5** (نظام يعمل + لغة + حزم) ثم نصدر نسخة "NexBitra Dev" للمطورين/AI قبل التوسع.
 - أكبر المخاطر: دعم العتاد (الحل: virtio أولاً + هدف عتاد محدد)، تبنّي المطورين (الحل: ممتاز في الـ DX + أدوات AI)، التشفير (الحل: primitives مُراجعة فقط).
 
-## 14. الخطوة التالية المقترحة (M1، أسبوعين)
-1. GDT/IDT/TSS + exception handlers + panic بتتبع.
-2. Physical frame allocator من خريطة Multiboot + Virtual memory manager.
-3. PIT/APIC timer + preemptive scheduler + أول عملية ring3 + syscall.
-4. نقل مفسّر Nex إلى userspace كأول تطبيق معزول.
+## 14. الخطوة التالية المقترحة
+1. Virtual memory manager (page tables لكل عملية، W^X، guard pages).
+2. ring3 + syscall/sysret + أول عملية user معزولة، ونقل مفسّر Nex إليها.
+3. IPC بالـ capabilities + virtio-blk + NexFS الأولي.
+4. virtio-net + TCP/IP.

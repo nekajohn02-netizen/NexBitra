@@ -17,15 +17,21 @@ static ST: Global<State> = Global::new(State { shift: false, caps: false });
 
 /// Non-blocking: returns the next input byte from keyboard or serial.
 pub fn try_read() -> Option<u8> {
-    if let Some(b) = QUEUE.get().pop_front() {
-        return Some(b);
-    }
-    poll_hw()
+    crate::sync::without_interrupts(|| {
+        if let Some(b) = QUEUE.get().pop_front() {
+            return Some(b);
+        }
+        poll_hw()
+    })
 }
 
 /// Called while a program runs: true if Ctrl+C was pressed. Any other input
 /// is kept in the type-ahead queue instead of being dropped.
 pub fn interrupted() -> bool {
+    crate::sync::without_interrupts(interrupted_inner)
+}
+
+fn interrupted_inner() -> bool {
     while let Some(b) = poll_hw() {
         if b == 3 {
             return true;
@@ -71,6 +77,6 @@ pub fn read_blocking() -> u8 {
         if let Some(b) = try_read() {
             return b;
         }
-        crate::arch::pause();
+        crate::arch::wait_irq();
     }
 }

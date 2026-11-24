@@ -26,6 +26,10 @@ fn ansi(c: Color) -> &'static str {
 }
 
 pub fn set_color(c: Color) {
+    crate::sync::without_interrupts(|| set_color_inner(c))
+}
+
+fn set_color_inner(c: Color) {
     vga::VGA.get().attr = c as u8;
     for b in ansi(c).bytes() {
         serial::put(b);
@@ -33,6 +37,10 @@ pub fn set_color(c: Color) {
 }
 
 pub fn putc(b: u8) {
+    crate::sync::without_interrupts(|| putc_inner(b))
+}
+
+fn putc_inner(b: u8) {
     if b == b'\n' {
         serial::put(b'\r');
     }
@@ -41,6 +49,10 @@ pub fn putc(b: u8) {
 }
 
 pub fn clear() {
+    crate::sync::without_interrupts(clear_inner)
+}
+
+fn clear_inner() {
     vga::VGA.get().clear();
     for b in "\x1b[2J\x1b[H".bytes() {
         serial::put(b);
@@ -50,13 +62,15 @@ pub fn clear() {
 pub struct Console;
 impl Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.bytes().for_each(putc);
+        s.bytes().for_each(putc_inner);
         Ok(())
     }
 }
 
 pub fn _print(args: fmt::Arguments) {
-    let _ = Console.write_fmt(args);
+    crate::sync::without_interrupts(|| {
+        let _ = Console.write_fmt(args);
+    });
 }
 
 #[macro_export]

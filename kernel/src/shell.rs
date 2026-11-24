@@ -1,6 +1,7 @@
 //! The NexBitra command shell (`nsh`).
 use crate::console::{self, Color};
-use crate::{arch, heap, keyboard, print, println};
+use crate::{arch, heap, keyboard, pci, pmm, print, println, sched};
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -9,20 +10,73 @@ use nexlang::{Host, Limits, Value};
 use nexpkg::Package;
 
 /// Packages shipped inside the kernel image (built by scripts/build.sh).
-static BUILTIN_PKGS: &[(&str, &[u8])] = &[("hello", include_bytes!("../../build/hello.nex"))];
+static BUILTIN_PKGS: &[(&str, &[u8])] = &[
+    ("hello", include_bytes!("../../build/hello.nex")),
+    ("clock", include_bytes!("../../build/clock.nex")),
+    ("sneaky", include_bytes!("../../build/sneaky.nex")),
+];
 
+/// Execution context of a Nex program. `caps == None` means an interactive
+/// user session (all host functions allowed); packages run with exactly the
+/// capabilities their manifest declares.
 struct ShellHost {
     console: bool,
+    caps: Option<Vec<String>>,
+    interactive: bool,
+    tag: Option<u32>,
 }
+
+impl ShellHost {
+    fn user() -> Self {
+        ShellHost { console: true, caps: None, interactive: true, tag: None }
+    }
+    fn allowed(&self, cap: &str) -> bool {
+        self.caps.as_ref().map_or(true, |c| c.iter().any(|x| x == cap))
+    }
+}
+
 impl Host for ShellHost {
     fn write(&mut self, s: &str) {
-        if self.console {
-            print!("{}", s);
+        if !self.console {
+            return;
+        }
+        match self.tag {
+            Some(id) => print!("[{}] {}", id, s),
+            None => print!("{}", s),
         }
     }
     fn should_stop(&mut self) -> bool {
-        // Ctrl+C (0x03) interrupts a running program.
-        keyboard::interrupted()
+        // Ctrl+C interrupts interactive programs; background tasks are stopped with `kill`.
+        self.interactive && keyboard::interrupted()
+    }
+    fn ext_call(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        let need = match name {
+            "ticks" | "uptime_ms" | "sleep" => "time",
+            "sha256" => "crypto",
+            "random" => "random",
+            _ => return None,
+        };
+        if !self.allowed(need) {
+            return Some(Err(format!("capability `{}` not granted to this program (needed by `{}`)", need, name)));
+        }
+        Some(match (name, args) {
+            ("ticks", []) => Ok(Value::Int(sched::ticks() as i64)),
+            ("uptime_ms", []) => Ok(Value::Int(sched::uptime_ms() as i64)),
+            ("sleep", [Value::Int(ms)]) if *ms >= 0 => {
+                sched::sleep_ms(*ms as u64);
+                Ok(Value::Unit)
+            }
+            ("sha256", [Value::Str(s)]) => Ok(Value::Str(nexpkg::hex(&nexpkg::sha256::sha256(s.as_bytes())))),
+            ("random", [Value::Int(n)]) if *n > 0 => {
+                // xorshift seeded from the TSC: fine for demos, NOT cryptographic.
+                let mut x = arch::rdtsc() | 1;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                Ok(Value::Int((x % (*n as u64)) as i64))
+            }
+            _ => Err(format!("wrong arguments to `{}`", name)),
+        })
     }
 }
 
@@ -38,7 +92,7 @@ fn banner() {
     println!(r" | |\  |  __/>  <| |_) | | |_| | | (_| |");
     println!(r" |_| \_|\___/_/\_\____/|_|\__|_|  \__,_|");
     console::set_color(Color::Default);
-    println!(" NexBitra OS v0.1  -  Rust + Assembly  -  Nex language runtime");
+    println!(" NexBitra OS v0.2  -  Rust + Assembly  -  Nex language runtime");
     println!(" Type `help` for commands.\n");
 }
 
@@ -74,8 +128,7 @@ fn show_error(src: &str, e: &nexlang::Error) {
     }
 }
 
-fn run_nex(src: &str, console_cap: bool) {
-    let mut host = ShellHost { console: console_cap };
+fn run_nex(src: &str, mut host: ShellHost) {
     match nexlang::run(src, &mut host, Limits::default()) {
         Ok(Value::Unit) => {}
         Ok(v) => println!("{}", v),
@@ -116,7 +169,9 @@ impl Shell {
             "sysinfo" | "neofetch" => sysinfo(),
             "mem" => {
                 let (u, t) = heap::stats();
-                println!("heap: {} KiB used / {} KiB total ({} KiB free)", u / 1024, t / 1024, (t - u) / 1024);
+                println!("heap:     {} KiB used / {} KiB total", u / 1024, t / 1024);
+                let (tot, free) = pmm::stats();
+                println!("physical: {} MiB usable, {} MiB free ({} frames)", tot * 4 / 1024, free * 4 / 1024, free);
             }
             "time" | "date" => {
                 let (y, mo, d, h, mi, s) = arch::rtc();
@@ -146,15 +201,67 @@ impl Shell {
                 if rest.is_empty() {
                     warn("usage: nex <code>   (or `repl` for interactive mode)");
                 } else {
-                    run_nex(rest, true);
+                    run_nex(rest, ShellHost::user());
                 }
             }
             "run" => match self.files.get(rest) {
-                Some(src) => run_nex(&src.clone(), true),
+                Some(src) => run_nex(&src.clone(), ShellHost::user()),
                 None => warn("usage: run <file.nx>   (see `ls`)"),
             },
             "repl" => self.repl(),
             "pkg" => self.pkg(rest),
+            "ps" => {
+                println!("{:<4} {:<14} {:<12} {:>8}", "PID", "NAME", "STATE", "CPU(ms)");
+                for (id, name, st, t) in sched::list() {
+                    let st = match st {
+                        sched::State::Running => "running".to_string(),
+                        sched::State::Ready => "ready".to_string(),
+                        sched::State::Sleeping(_) => "sleeping".to_string(),
+                        sched::State::Dead => "dead".to_string(),
+                    };
+                    println!("{:<4} {:<14} {:<12} {:>8}", id, name, st, t * 1000 / crate::pic::HZ);
+                }
+            }
+            "spawn" => match rest.split_once(' ') {
+                Some((name, code)) if !name.is_empty() => {
+                    if let Err(e) = nexlang::check(code) {
+                        return show_error(code, &e);
+                    }
+                    let code = code.to_string();
+                    let id = sched::spawn(
+                        name,
+                        Box::new(move || {
+                            let id = sched::list().iter().find(|t| t.2 == sched::State::Running).map(|t| t.0);
+                            let host = ShellHost { console: true, caps: None, interactive: false, tag: id };
+                            run_nex(&code, host);
+                        }),
+                    );
+                    println!("spawned task {} ({})", id, name);
+                }
+                _ => warn("usage: spawn <name> <nex code>   e.g. spawn ticker for i in 0..5 { println(i); sleep(500); }"),
+            },
+            "kill" => match rest.parse::<u32>() {
+                Ok(id) if sched::kill(id) => println!("killed {}", id),
+                _ => warn("kill: no such killable task (see `ps`)"),
+            },
+            "sleep" => match rest.parse::<u64>() {
+                Ok(ms) => sched::sleep_ms(ms),
+                Err(_) => warn("usage: sleep <ms>"),
+            },
+            "uptime" => {
+                let ms = sched::uptime_ms();
+                println!("up {}.{:03} s  ({} ticks @ {} Hz)", ms / 1000, ms % 1000, sched::ticks(), crate::pic::HZ);
+            }
+            "lspci" => {
+                for d in pci::scan() {
+                    println!("{}", pci::describe(&d));
+                }
+            }
+            "int3" => unsafe { core::arch::asm!("int3") },
+            "crash" => {
+                warn("triggering a page fault on purpose; the kernel will report it and halt");
+                unsafe { (0x0000_7000_0000_0000u64 as *mut u8).write_volatile(1) };
+            }
             "reboot" => arch::reboot(),
             "poweroff" | "shutdown" => {
                 println!("Powering off...");
@@ -183,7 +290,7 @@ impl Shell {
                     Err(e) => show_error(t, &e),
                 }
             } else if !t.is_empty() {
-                run_nex(&format!("{}{}", history, t), true);
+                run_nex(&format!("{}{}", history, t), ShellHost::user());
             }
         }
     }
@@ -215,7 +322,10 @@ impl Shell {
                     (Err(e), _) | (_, Err(e)) => return warn(&format!("pkg: {}", e)),
                 };
                 println!("[pkg] SHA-256 verified. Running {} {} with capabilities [{}]", m.name, m.version, m.capabilities.join(", "));
-                run_nex(code, m.has_capability("console"));
+                run_nex(
+                    code,
+                    ShellHost { console: m.has_capability("console"), caps: Some(m.capabilities.clone()), interactive: true, tag: None },
+                );
             }
             _ => warn("usage: pkg [list] | pkg run <name>"),
         }
@@ -233,22 +343,28 @@ fn help() {
         ("repl", "interactive Nex REPL"),
         ("run <file.nx>", "run a Nex script from the RAM filesystem"),
         ("pkg [list|run <n>]", "list/run signed-by-hash .nex packages (capability checked)"),
+        ("ps, spawn, kill, sleep", "preemptive tasks: spawn <name> <nex code>"),
+        ("uptime, lspci", "timer uptime / PCI devices"),
+        ("int3, crash", "test CPU exception handlers (crash halts)"),
         ("reboot, poweroff", "restart / shut down"),
     ] {
         println!("  {:<24} {}", c, d);
     }
-    println!("Ctrl+C interrupts a running Nex program.");
+    println!("Ctrl+C interrupts a running Nex program. Host fns (need caps): sleep ticks uptime_ms sha256 random.");
 }
 
 fn sysinfo() {
     let (u, t) = heap::stats();
     let rows: Vec<(&str, String)> = alloc::vec![
-        ("OS", "NexBitra 0.1 (x86_64)".to_string()),
+        ("OS", "NexBitra 0.2 (x86_64)".to_string()),
         ("Kernel", "Rust no_std + Assembly boot stage".to_string()),
         ("CPU", arch::cpu_brand()),
         ("Heap", format!("{} / {} MiB", u >> 20, t >> 20)),
         ("Language", format!("Nex {}", env!("CARGO_PKG_VERSION"))),
         ("Packages", ".nex v1 (SHA-256 integrity)".to_string()),
+        ("Memory", format!("{} MiB usable physical", pmm::stats().0 * 4 / 1024)),
+        ("Uptime", format!("{} s", sched::uptime_ms() / 1000)),
+        ("Tasks", format!("{} (preemptive, {} Hz)", sched::list().len(), crate::pic::HZ)),
     ];
     for (k, v) in rows {
         console::set_color(Color::Cyan);

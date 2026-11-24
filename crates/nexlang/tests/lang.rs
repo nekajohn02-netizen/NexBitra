@@ -78,3 +78,37 @@ fn parse_errors_have_positions() {
     let e = exec("let x = ;").0.unwrap_err();
     assert_eq!((e.pos.line, e.pos.col), (1, 9));
 }
+
+#[test]
+fn stdlib_builtins() {
+    assert_eq!(exec("join(sort([3,1,2]), \",\")").0.unwrap(), Value::Str("1,2,3".into()));
+    assert_eq!(exec("len(range(10))").0.unwrap(), Value::Int(10));
+    assert_eq!(exec("upper(trim(\"  hi \"))").0.unwrap(), Value::Str("HI".into()));
+    assert_eq!(exec("join(split(\"a-b-c\", \"-\"), \"+\")").0.unwrap(), Value::Str("a+b+c".into()));
+    assert_eq!(exec("contains([1,2,3], 2) && contains(\"nex\", \"ex\")").0.unwrap(), Value::Bool(true));
+    assert_eq!(exec("slice([1,2,3,4], 1, 3)").0.unwrap(), Value::Array(vec![Value::Int(2), Value::Int(3)]));
+    assert_eq!(exec("chr(ord(\"A\") + 1)").0.unwrap(), Value::Str("B".into()));
+    assert!(exec("slice([1], 0, 5)").0.unwrap_err().msg.contains("out of bounds"));
+}
+
+struct Ext;
+impl Host for Ext {
+    fn write(&mut self, _: &str) {}
+    fn ext_call(&mut self, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        match name {
+            "double" => Some(match args {
+                [Value::Int(i)] => Ok(Value::Int(i * 2)),
+                _ => Err("bad args".into()),
+            }),
+            "denied" => Some(Err("capability `x` not granted".into())),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn host_extensions_and_capability_denial() {
+    assert_eq!(run("double(21)", &mut Ext, Limits::default()).unwrap(), Value::Int(42));
+    assert!(run("denied()", &mut Ext, Limits::default()).unwrap_err().msg.contains("not granted"));
+    assert!(run("nope()", &mut Ext, Limits::default()).unwrap_err().msg.contains("cannot find function"));
+}

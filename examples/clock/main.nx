@@ -1,0 +1,6 @@
+fn main() {
+    println("uptime ms:", uptime_ms());
+    sleep(200);
+    println("after sleep:", uptime_ms());
+    println("sha256(nex) =", sha256("nex"));
+}

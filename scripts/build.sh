@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 source "$HOME/.cargo/env" 2>/dev/null || true
 mkdir -p build
 cargo build --release -q -p nexc -p nexpkg-cli
-./target/release/nexpkg pack examples/hello -o build/hello.nex
+for app in hello clock sneaky; do ./target/release/nexpkg pack examples/$app -o build/$app.nex; done
 (cd kernel && cargo build --release -q)
 cp kernel/target/x86_64-unknown-none/release/nexkernel build/nexbitra.elf64
 # QEMU's Multiboot loader needs a 32-bit ELF container; the contents are unchanged.
