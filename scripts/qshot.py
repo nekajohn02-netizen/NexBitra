@@ -30,7 +30,7 @@ class Q:
         open(self.serial_in, 'w').close()
         disk = disk or 'build/disk.img'
         args = ['qemu-system-x86_64', '-kernel', 'build/nexbitra.elf', '-m', '256M', '-no-reboot',
-                '-display', 'none', '-vga', 'std',
+                '-display', 'none', '-vga', 'std', *(['-enable-kvm', '-cpu', 'host'] if os.access('/dev/kvm', os.W_OK) else []),
                 '-monitor', f'unix:{self.sock_path},server,nowait',
                 '-serial', 'pty' if False else f'file:{self.serial_log}',
                 '-netdev', 'user,id=n0,hostfwd=tcp::18080-:80', '-device', 'virtio-net-pci,netdev=n0,disable-modern=on']

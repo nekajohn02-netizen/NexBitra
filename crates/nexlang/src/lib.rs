@@ -6,6 +6,9 @@
 //! so the exact same implementation runs inside the kernel shell and in the
 //! host toolchain (`nexc`).
 //!
+//! Language: `fn`, `struct` + `impl`, `enum` with payloads, `match`, closures, maps, floats,
+//! `Option`/`Result` with `?`, expression-oriented `if`/`match`/blocks.
+//!
 //! Safety properties enforced by the runtime:
 //! * immutable bindings by default (`let mut` required to reassign)
 //! * checked integer arithmetic (overflow / division by zero are errors)
@@ -24,7 +27,7 @@ pub mod parser;
 use alloc::string::String;
 use core::fmt;
 
-pub use interp::{Host, Interpreter, Limits, Value};
+pub use interp::{Ctl, Host, Interpreter, Limits, Value};
 pub use lexer::Pos;
 
 /// A diagnostic with a source position.
